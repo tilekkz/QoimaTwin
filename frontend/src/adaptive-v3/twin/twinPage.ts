@@ -2,6 +2,7 @@ import './twin.css';
 import type {Scene} from 'three';
 import {createTwinInventory,type TwinInventory,type TwinInventoryMode} from './twinInventory';
 import {createTwinShiftScene} from './twinShiftScene';
+import {ROBOT_KIND_LABEL,ROBOT_PHASE_LABEL} from './twinRobots';
 import {validateRoutePolicy} from '../warehouseRouting';
 import {mountPlacementComparison} from './twinPlacementComparison';
 import {createLayoutControls,type LayoutMode} from './twinLayoutControls';
@@ -19,6 +20,7 @@ import {createMinimap} from './twinMinimap';
 import {NOT_RUN,PORT_RU,SCENARIOS,STATUS_RU,type PortCount,type ScenarioCard} from './twinScenarios';
 import {KIND_RU,buildIndex,search,shortId,type SearchEntry,type SearchHit,type SearchIndex,type SearchKind} from './twinSearch';
 import {SIDE_SHIFT,createTwinRenderer,STATE_COLOR,STATE_RU,VARIANT_TITLE,type Mode,type Move,type Pose} from './twinRender';
+import {createControlTower,type ControlTowerHandle} from './twinControlTower';
 
 const $=<T extends HTMLElement=HTMLElement>(sel:string)=>document.querySelector(sel) as T;
 const $$=<T extends HTMLElement=HTMLElement>(sel:string)=>[...document.querySelectorAll<T>(sel)];
@@ -33,6 +35,7 @@ const asMode=(m:string|null|undefined):Mode=>m==='swipe'?'swipe':'side';
 const UI_ICON:Record<string,string>={
  side:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2.5"/><rect x="13" y="5" width="8" height="14" rx="2.5"/></svg>',
  swipe:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M12 3v18"/><circle cx="12" cy="12" r="2.2"/></svg>',
+ tower:'<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="7" height="7" rx="1.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6"/></svg>',
  pulse:'<svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg>',
  moves:'<svg viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>',
  home:'<svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/></svg>',
@@ -178,7 +181,7 @@ function cuesBetween(from:number,to:number){
  for(const k of fired)cue(k);
 }
 syncSound();
-function setPhase(next:Phase,message:string){phase=next;app.dataset.phase=next;status.textContent=message;retry.hidden=next!=='error';noGl.hidden=true;syncSound();if(next==='error')renderShift();}
+function setPhase(next:Phase,message:string){phase=next;app.dataset.phase=next;status.textContent=message;retry.hidden=next!=='error';noGl.hidden=true;syncSound();if(next==='error')renderShift();controlTower?.refresh(true);}
 /* ---------- no WebGL: say so plainly, show a still frame and pages that work without 3D ---------- */
 const noGl=$('#tw-nogl');
 function webglAvailable(){
@@ -192,13 +195,14 @@ function showNoGl(){setPhase('error','Этот браузер не может п
 const show=(el:HTMLElement,open:boolean)=>{el.dataset.open=String(open);el.toggleAttribute('inert',!open);};
 const sheets=$$('.tw-sheet'),openers=$$<HTMLButtonElement>('button[data-open]'),menu=$('#tw-menu'),menuBtn=$<HTMLButtonElement>('#tw-menu-btn'),modeBtns=$$<HTMLButtonElement>('button[data-mode]');
 let sheet:string|null=null;
+let controlTower:ControlTowerHandle|undefined;
 function setPop(which:'menu'|null){show(menu,which==='menu');menuBtn.setAttribute('aria-expanded',String(which==='menu'));}
 /** Desktop panels open on the right and the comparison window narrows instead of hiding under them. */
 function layoutPanels(){
  const right=!phone.matches&&!!sheet&&sheet!=='time',sel=!phone.matches&&sheets.find(s=>s.dataset.sheet==='sel')?.dataset.open==='true';
  app.dataset.right=String(right);twin?.setInset((right?376:0)+(sel?(right?346:346):0));
- // The demo-shift card floats top-left: keep its column out of the framing on desktop.
- {const card=document.getElementById('tw-shift'),r=!phone.matches&&card&&!card.hidden?card.getBoundingClientRect():null;twin?.setInsetLeft(r&&r.width?Math.round(r.right-host.getBoundingClientRect().left-14+12):0);}positionBlade();drawMini();
+ // Keep the active left column (Control Tower when open, otherwise the shift card) out of the 3D framing on desktop.
+ {const leftEl=!phone.matches&&controlTower?.isOpen()?controlTower.element:document.getElementById('tw-shift');const leftEdge=!phone.matches&&leftEl&&!leftEl.hidden&&leftEl.offsetWidth?leftEl.offsetLeft+leftEl.offsetWidth:0;twin?.setInsetLeft(leftEdge?Math.round(leftEdge-14+12):0);}positionBlade();drawMini();
 }
 for(const s of sheets)s.tabIndex=-1;
 function setSheet(name:string|null){
@@ -338,6 +342,18 @@ homeBtn.addEventListener('click',()=>fly(overview().target,overview().span,HOME_
 const planView=createTopPlanControl({button:$<HTMLButtonElement>('#tw-plan'),side:()=>mode==='side',size:()=>twin?.region()??{w:host.clientWidth,h:host.clientHeight},frame:()=>scene?.frameState(),fly});
 
 /* ---------- link to this view: same place, moment and mode, opened paused ---------- */
+let automation=!phone.matches&&new URL(location.href).searchParams.get('copy')==='C';
+function syncAutomation(){
+ for(const b of $$<HTMLButtonElement>('button[data-copy]'))b.setAttribute('aria-pressed',String(b.dataset.copy===(automation?'C':'B')));
+ twin?.setAutomation(automation);shiftUiSecond=-1;renderShift();
+}
+for(const button of $$<HTMLButtonElement>('button[data-copy]'))button.addEventListener('click',()=>{
+ const next=button.dataset.copy==='C';if(next===automation)return;
+ if(!next&&selectedKind==='robot')select(null);
+ automation=next;syncAutomation();
+ const url=new URL(location.href);if(automation)url.searchParams.set('copy','C');else url.searchParams.delete('copy');
+ history.replaceState(null,'',url);
+});
 const shareBtn=$<HTMLButtonElement>('#tw-share'),SHARE_LABEL='Ссылка на этот вид';
 function viewUrl(){
  const u=new URL(location.href);u.searchParams.delete('present');u.searchParams.set('mode',mode);u.searchParams.set('layout',layoutEnabled?'sections':'cargo');u.searchParams.set('stock',inventoryMode==='source530'?'source':'filled');u.searchParams.set('t',String(Math.round(t)));
@@ -392,7 +408,7 @@ function seek(next:number,clockAdvance=false){
  if(!clockAdvance)silenceAudio();
  if(!Number.isFinite(next))return;
  t=Math.round(Math.min(DEMO_DURATION_S,Math.max(0,next))*1e6)/1e6;clockOut.textContent=mmss(t);progress.style.width=t/DEMO_DURATION_S*100+'%';
- river.setAttribute('aria-valuenow',String(Math.round(t)));twin?.setTime(t);if(sheet==='time')drawRiver();renderShift();renderNow();renderWorkerStatus();drawMini();
+ river.setAttribute('aria-valuenow',String(Math.round(t)));twin?.setTime(t);if(sheet==='time')drawRiver();renderShift();renderNow();renderWorkerStatus();drawMini();controlTower?.refresh(!clockAdvance);
 }
 let shiftUiSecond=-1;
 function renderShift(){
@@ -402,9 +418,19 @@ function renderShift(){
  surface.dataset.state='ready';const statusLine=`${a.people} на смене: ${a.registered} штатных + ${a.extra_crew} демо-бригада · ${a.vehicles} погрузчиков`;if($('#tw-shift-status').textContent!==statusLine)$('#tw-shift-status').textContent=statusLine;
  const routes=twin?.shiftRoutes();if(routes)$('#tw-shift-routes').textContent=`Геометрия демо-смены: ${routes.count} маршрута туда и обратно · A ${fmt(routes.A_m,1)} м · B ${fmt(routes.B_m,1)} м. Это сумма длин по одному заданию на маршрут; темп, сроки и задержки постановочные.`;
  for(const [v,s]of [['A',a],['B',b]] as const){$(`#tw-shift-${v}`).textContent=`${v} · ${s.movements_done} передач · ${s.tasks_waiting} в очереди · ${s.late_orders} просрочено`;}
+ const robotStatus=$('#tw-robots-status'),robots=twin?.robotSnapshot(),preparing=automation&&!robots&&!!twin&&!twin.robotsReady();
+ robotStatus.hidden=!robots&&!preparing;
+ if(preparing){$('#tw-shift-B').textContent='C · Автоматизация · демонстрация';robotStatus.textContent='Готовим расписание роботов… пока показана смена B';}
+ if(robots){
+  const {summary,robot_events}=robots,active=robot_events.find(e=>t>=e.at_s&&t<e.resolved_at_s),
+   resolved=robot_events.find(e=>t>=e.resolved_at_s&&t<e.resolved_at_s+7);
+  $('#tw-shift-B').textContent='C · Автоматизация · демонстрация';
+  robotStatus.textContent=summary.working+' в работе · '+summary.yielding+' уступают · '+summary.charging+' на зарядке · '+summary.waiting+' ожидают'
+   +(active?' · Реакция системы: '+active.action:resolved?' · Сбой устранён: '+resolved.action:'');
+ }
 }
 function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t;seek(t+dt*speed,true);cuesBetween(before,t);if(t>=DEMO_DURATION_S){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
-function setPlaying(next:boolean){playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}}syncPlay();if(playing&&t>=DEMO_DURATION_S)seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
+function setPlaying(next:boolean){playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=DEMO_DURATION_S)seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
 play.addEventListener('click',()=>setPlaying(!playing));
 function setSpeed(next:number){
  if(![1,4,8].includes(next))return;
@@ -460,7 +486,7 @@ blade.addEventListener('pointerdown',e=>{blade.setPointerCapture(e.pointerId);e.
 blade.addEventListener('pointermove',e=>{if(!blade.hasPointerCapture(e.pointerId))return;const r=host.getBoundingClientRect(),R=twin?.region()??{x:0,w:r.width};setSplit((e.clientX-r.left-R.x)/R.w);});
 blade.addEventListener('keydown',e=>{const d=e.key==='ArrowLeft'?-.04:e.key==='ArrowRight'?.04:0;if(d){e.preventDefault();setSplit(split+d);}});
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'){setPop(null);if(planOpen()){setPlan(false);return;}if(stepIndex>=0)endPresent();else if(sheet)setSheet(null);else select(null);return;}
+ if(e.key==='Escape'){setPop(null);if(planOpen()){setPlan(false);return;}if(stepIndex>=0)endPresent();else if(sheet)setSheet(null);else if(selectedId)select(null);else if(controlTower?.isOpen())controlTower.setOpen(false);return;}
  if(phase!=='ready'||e.altKey||e.ctrlKey||e.metaKey)return;const target=e.target as HTMLElement;if(target.closest('input,select,textarea,[role="slider"]'))return;
  // Presentation clickers send PageDown/PageUp; arrows work too while the walk-through is open.
  if(stepIndex>=0&&['ArrowRight','PageDown','ArrowLeft','PageUp'].includes(e.key)){e.preventDefault();if(e.key==='ArrowRight'||e.key==='PageDown')nextPresent();else goStep(stepIndex-1);return;}
@@ -562,7 +588,7 @@ const ARROW='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M14 7l
 function select(id:string|null,kind='HU',copy:Variant='A'){
  if(kind==='HU'&&id)copy=selectionCopy(id,copy);
  const off=twin?.offsetOf(copy)??[0,0,0],offB=twin?.offsetOf('B')??[0,0,0];
- selectedId=id;selectedKind=kind;statusKey='';const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);
+ selectedId=id;selectedKind=kind;statusKey='';const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);twin?.setSelectedRobot(kind==='robot'?id:null);
  // Any other picked unit is marked where it stands in each copy (in B: its place in the new layout).
  {const a=kind==='HU'&&!moved&&id?inventoryCargo(id,'A'):undefined,b=kind==='HU'&&!moved&&id?inventoryCargo(id,'B'):undefined;
   twin?.setFocus(a||b?{...(a?{A:pose(a)}:{}),...(b?{B:pose(b)}:{})}:null);}
@@ -577,6 +603,12 @@ function select(id:string|null,kind='HU',copy:Variant='A'){
   if(moved){const a=moved.a.position,b=[moved.b.position[0]+offB[0],moved.b.position[1],moved.b.position[2]+offB[2]],d=Math.hypot(a[0]-b[0],a[2]-b[2]);fly([(a[0]+b[0])/2,0,(a[2]+b[2])/2],Math.min(184,Math.max(18,d*1.5+10)));}
   else{const pos=binding?.position;if(pos)fly([pos[0]+off[0],0,pos[2]+off[2]],16);}
   box.innerHTML=`<h3>${esc(hu.sku_id)}</h3><p class="tw-sub">${esc(hu.archetype_id)} · ${fmt(hu.gross_mass_kg,2)} кг</p>${route}`+kv([['Количество',fmt(hu.quantity_units)+' ед.'],['Габариты',hu.dimensions_xyz_m.map(x=>fmt(x,2)).join(' × ')+' м'],...(moved?[['Ворота',moved.port_id],['До ворот',`${fmt(moved.before_m)} → ${fmt(moved.after_m)} м`],['Перенос',`${fmt(moved.move_m)} м по прямой`]] as [string,string][]:[])]);}
+ else if(kind==='robot'){
+  const robot=twin?.robot(id);if(!robot)return;
+  $('#sh-sel').textContent='Робот · демонстрация';
+  const [x,y,z]=robot.position;fly([x+offB[0],y,z+offB[2]],14);
+  box.innerHTML='<h3>'+esc(id)+'</h3><p class="tw-sub">'+ROBOT_KIND_LABEL[robot.kind]+'</p><div id="tw-rstatus"></div>';
+ }
  else{const shift=twin?.shiftActor(id),registered=bundle.registry.workers.find(w=>w.actor_id===id),w=registered??(shift?{actor_id:shift.id,baseline_role:shift.role,assigned_vehicle_id:shift.vehicle}:null);if(!w)return;$('#sh-sel').textContent=shift?.extra?'Демо-бригада':'Работник';
   const spot=twin?.workers(copy).find(s=>s.actor_id===id),head=twin?.actorPosition(id,copy);if(head)fly([head[0]+off[0],0,head[2]+off[2]],20);
   box.innerHTML=`<h3>${esc(shift?.extra?'Дополнительная бригада':w.actor_id)}</h3><p class="tw-sub">${esc(bundle.registry.roles.find(r=>r.role===w.baseline_role)?.label??w.baseline_role)}${spot?.zone_id?` · ${esc(zoneLabel(spot.zone_id))}`:''}</p><div id="tw-wstatus" class="tw-wstatus"></div>`+kv([['Смена',shift?.extra?'Демонстрация · дополнительный работник':'Демонстрация · штатный работник'],['Техника',w.assigned_vehicle_id??'—'],...(shift?[['Маршрут A → B',`${fmt(shift.A_m,1)} → ${fmt(shift.B_m,1)} м туда и обратно`],['Основа расстояния','Геометрия маршрутов; темп и ожидания постановочные']] as [string,string][]:[])])+`<p class="tw-note">Насыщенная смена · демонстрация. Задания, очереди и реакции не являются результатом расчётного движка.</p>${registered?`<a href="skills-v3.html?actor=${encodeURIComponent(id)}">Навыки и допуски →</a>`:''}`;}
@@ -584,6 +616,12 @@ function select(id:string|null,kind='HU',copy:Variant='A'){
 }
 let selectedKind='HU',statusKey='';
 function renderWorkerStatus(){
+ if(selectedKind==='robot'&&selectedId){
+  const robot=twin?.robot(selectedId),box=document.getElementById('tw-rstatus');if(!robot||!box)return;
+  const power=robot.battery===null?'питание от сети':'заряд '+Math.floor(robot.battery*100)+' %';
+  const text=ROBOT_PHASE_LABEL[robot.phase]+' · '+power,task=robot.task?.action??(robot.phase==='charging'?'Сессия зарядки':'Ожидает выпуска задания или свободного маршрута');
+  const key=text+'|'+task;if(statusKey!==key){statusKey=key;box.textContent=text+' · '+task;}return;
+ }
  const box=document.getElementById('tw-wstatus');if(!box||!twin||selectedKind!=='actor'||!selectedId)return;const spots=twin.workers(),id=selectedId;
  const rows=(['A','B'] as Variant[]).map(v=>[v,reactionsAt(v,t,spots).find(r=>r.actor_id===id)?.bubble??'calm',workerStatus(v,t,spots,id)] as const),key=JSON.stringify(rows);
  if(key===statusKey)return;statusKey=key;
@@ -596,9 +634,9 @@ let nav:ReturnType<typeof createNavigation>|undefined;
 const hint=$('#tw-hint');let hintMap=new Map<string,SearchEntry>(),hintXY:[number,number]|null=null,hintTimer=0,hintLast=0,hintKey='';
 function hideHint(){clearTimeout(hintTimer);hintTimer=0;hintXY=null;hintKey='';hint.hidden=true;host.classList.remove('is-hot');}
 function probeHint(){
- hintTimer=0;hintLast=performance.now();if(!hintXY||!twin||phase!=='ready')return;const [x,y]=hintXY,hit=twin.pick(x,y),e=hit&&hit.kind!=='module'?hintMap.get(hit.id):undefined;
+ hintTimer=0;hintLast=performance.now();if(!hintXY||!twin||phase!=='ready')return;const [x,y]=hintXY,hit=twin.pick(x,y),robot=hit?.kind==='robot'?twin.robot(hit.id):undefined,e=robot?{kind:'robot',title:robot.id,sub:ROBOT_KIND_LABEL[robot.kind]}:hit&&hit.kind!=='module'?hintMap.get(hit.id):undefined;
  host.classList.toggle('is-hot',!!e);if(!e||!hit){hint.hidden=true;hintKey='';return;}
- const key=hit.variant+hit.id;if(key!==hintKey){hintKey=key;hint.innerHTML=`${mode==='side'?`<em>${hit.variant}</em>`:''}<b>${esc(e.title)}</b><span>${e.kind==='actor'?'Работник':'Груз'} · ${esc(e.sub)}</span><small>клик — подробнее</small>`;}
+ const key=hit.variant+hit.id;if(key!==hintKey){hintKey=key;hint.innerHTML=`${mode==='side'?`<em>${hit.variant}</em>`:''}<b>${esc(e.title)}</b><span>${e.kind==='actor'?'Работник':e.kind==='robot'?'Робот':'Груз'} · ${esc(e.sub)}</span><small>клик — подробнее</small>`;}
  hint.hidden=false;const w=hint.offsetWidth,h=hint.offsetHeight,W=host.clientWidth,H=host.clientHeight;
  hint.style.translate=`${Math.min(x+16,W-w-8)}px ${y+20+h>H-90?y-h-14:y+20}px`;
 }
@@ -659,7 +697,7 @@ async function load(){
    const policy=await validateRoutePolicy(await readLocal('/data/v3/route-policy-v3.json',owned.signal),data);
    const motion=createTwinShiftScene(world,data,policy,layoutEnabled?layoutCandidate:null,layoutEnabled?layoutAccess:null);
    if(token!==serial||twin!==tw||scene!==sc){motion.dispose();return;}
-   tw.setMotion(motion);motionReady=true;shiftUiSecond=-1;seek(t);setPlaying(playing);
+   tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});motionReady=true;syncAutomation();seek(t);controlTower?.refresh(true);setPlaying(playing);
   // Start page link «Режим защиты» opens straight into the walk-through.
   if(new URL(location.href).searchParams.get('present')==='1')goStep(0);
   // Start page links open a scenario card straight away.
@@ -690,10 +728,27 @@ reduced.addEventListener('change',reconcileReducedMotion);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){silenceAudio();setPlaying(false);finishCameraMotion();}else syncSound();});
 window.addEventListener('pagehide',()=>{serial++;controller?.abort();silenceAudio(true);setPlaying(false);disposeAll();setPhase('disposed','Просмотр остановлен.');});
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
-Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,source_kind:'visual_fixture',engine_operation:false,scene:scene?.snapshot()??null}),layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,source_kind:'visual_fixture',engine_operation:false,scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+function focusControlZone(zoneId:string,v:Variant){
+ if(!twin||phase!=='ready')return;
+ const f=twin.zoneFocus(zoneId,v);if(f){fly(f.target,f.span);return;}
+ const rect=(layoutEnabled&&v==='B'?layoutCandidate?.zones.find(z=>z.zone_id===zoneId)?.floor_bounds_xz_m:undefined)??zoneRects.get(zoneId);
+ if(!rect)return;
+ const o=twin.offsetOf(v),w=rect.max[0]-rect.min[0],d=rect.max[1]-rect.min[1];
+ fly([(rect.min[0]+rect.max[0])/2+o[0],0,(rect.min[1]+rect.max[1])/2+o[2]],Math.min(184,Math.max(24,Math.max(w,d)*1.2+8)));
+}
+controlTower=createControlTower({
+ host:app,
+ button:$<HTMLButtonElement>('#tw-ct-btn'),
+ getSnapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,playing,atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,source_kind:'visual_fixture',engine_operation:false}),
+ onToggle(open){app.dataset.controlTower=open?'open':'';layoutPanels();homeShown();},
+ onFocusZone:focusControlZone,
+ onHoverZone(zoneId,v){if(!zoneId){restoreHl();return;}const r=(layoutEnabled&&v==='B'?layoutCandidate?.zones.find(z=>z.zone_id===zoneId)?.floor_bounds_xz_m:undefined)??zoneRects.get(zoneId);if(r)twin?.highlightZone(r,v);else restoreHl();},
+ onFocusPoint(pos,v){if(!twin||phase!=='ready')return;const o=twin.offsetOf(v);fly([pos[0]+o[0],pos[1],pos[2]+o[2]],24);},
+});
 // Mounted into the panel's single scrolling body, after the moves list.
 const disposePlacementComparison=mountPlacementComparison($('[data-sheet="diff"] .tw-sheet-body'));
 const layoutControls=createLayoutControls($('[data-sheet="diff"]'),setLayoutMode);
 updateLayoutControls();
-window.addEventListener('pagehide',e=>{if(!e.persisted)disposePlacementComparison();});
+window.addEventListener('pagehide',e=>{if(!e.persisted){disposePlacementComparison();controlTower?.dispose();}});
 syncPlay();setMode(mode,false);void load();

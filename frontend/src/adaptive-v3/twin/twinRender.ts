@@ -11,6 +11,7 @@ import {createWarehouseCargo} from '../warehouseCargo';
 import {createTwinInventoryScene} from './twinInventoryScene';
 import type {createTwinInventory} from './twinInventory';
 import type {TwinShiftScene} from './twinShiftScene';
+import {ROBOT_ASSUMPTIONS} from './twinRobots';
 import type {WarehouseLayoutPlan} from '../warehouseLayoutPlan';
 import type {WarehouseLayoutAccessResult} from '../warehouseLayoutAccess';
 import {createTwinLayoutVariant,type TwinLayoutPlan} from './twinLayoutVariant';
@@ -20,7 +21,7 @@ import {reactionsAt,visibleReactions,type Bubble,type Effects,type WorkerSpot} f
 export type Mode='side'|'swipe';
 export type Pose={position:XYZ;yaw:number;dims:XYZ};
 export type Move={id:string;sku:string;archetype:string;from_slot:string;to_slot:string;port_id:string;before_m:number;after_m:number;move_m:number;a:Pose;b:Pose};
-export type Pick={variant:Variant;kind:'HU'|'module'|'actor';id:string};
+export type Pick={variant:Variant;kind:'HU'|'module'|'actor'|'robot';id:string};
 type Rect={x:number;y:number;w:number;h:number};
 /** One render pass; `round` lists which window corners this pass owns (tl, tr, bl, br) on the region rectangle. */
 type Pass={variant:Variant;vp:Rect;sc:Rect;zoom:number;round:string[];shift:THREE.Vector3};
@@ -59,7 +60,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  const spots:WorkerSpot[]=[],heads=new Map<string,THREE.Vector3>();
  let layout:ReturnType<typeof createTwinLayoutVariant>|undefined;
  let inventory:ReturnType<typeof createTwinInventoryScene>|undefined;
- let motion:TwinShiftScene|undefined;
+ let motion:TwinShiftScene|undefined,automation=false,selectedRobot:string|null=null;
+ const robotsListeners=new Set<()=>void>();
  const motionLights=new Map<THREE.Object3D,number>();
  const zoneEdgesA=new Map<string,THREE.BufferGeometry>(),zoneEdgesB=new Map<string,THREE.BufferGeometry>();
  const overlay=new THREE.Scene(),owned:(THREE.BufferGeometry|THREE.Material)[]=[];
@@ -235,7 +237,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  function setMotion(next:TwinShiftScene){
   if(!ctx)throw Error('Warehouse scene is not ready');motion?.dispose();motion=next;
   ctx.scene.traverse(node=>{if(node instanceof THREE.Light){if(!motionLights.has(node))motionLights.set(node,node.layers.mask);node.layers.enable(1);}});
-  motion.setEffects(effects);version++;draw();
+  motion.setEffects(effects);motion.setAutomation(automation);motion.onRobotsReady(()=>{version++;draw();for(const f of robotsListeners)f();});version++;draw();
  }
  let motionCalls=0,motionTriangles=0;
  function drawMotion(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera){
@@ -273,6 +275,9 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  }
  /** Where the selection stands in this copy: a moved unit, a selected worker, or any other picked object (HU, new slot). */
  function focusPose(v:Variant):Pose|null{
+  if(selectedRobot&&v==='B'){
+   const robot=motion?.robot(selectedRobot,t);if(robot){const spec=ROBOT_ASSUMPTIONS[robot.kind];return {position:robot.position,yaw:robot.yaw,dims:[spec.radius_m*2,spec.height_m,spec.radius_m*2]};}
+  }
   const filled=selected&&inventory?.bounds(selected,v);if(filled)return filled;
   const m=moves.find(m=>m.id===selected);if(m)return v==='A'?m.a:m.b;
   if(selectedActor){const h=variantHead(selectedActor,v);if(h)return {position:[h.x,0,h.z],yaw:0,dims:[.9,h.y+.15,.9]};}
@@ -428,7 +433,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   if(!best)return null;
   const {pass:p,camera:view,point}=best;
   const zone=ATMO_ZONES.find(z=>{const row=zones.get(z.id),bounds=p.variant==='B'?layout?.zones.get(z.id)?.floor_bounds_xz_m:undefined,b=bounds??row;return b&&point.x>=b.min[0]&&point.x<=b.max[0]&&point.z>=b.min[1]&&point.z<=b.max[1];});
-  return lastLensView={camera:view,viewport:p.vp,caption:p.variant+' · '+(zone?.label??'Склад'),cacheKey:version+'|'+p.variant,draw:(lensCamera,stage)=>{
+  return lastLensView={camera:view,viewport:p.vp,caption:(p.variant==='B'&&automation?'C':p.variant)+' · '+(zone?.label??'Склад'),cacheKey:version+'|'+p.variant,draw:(lensCamera,stage)=>{
    const c=lensCamera as THREE.OrthographicCamera,autoUpdate=scene.matrixWorldAutoUpdate;
    try{
     // The lens owns a small colour/depth cache; only its dynamic pass runs while playing.
@@ -461,7 +466,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   let best:(Pick&{d:number})|null=null;
   try{
    for(const p of list){
-     setCamera(camera,(base[1]-base[0])*(p.zoom??1),p.vp);camera.position.sub(p.shift);camera.updateMatrixWorld();motion?.setView(camera);apply(p.variant);scene.updateMatrixWorld(true);if(!layout)for(const h of hu)h.mesh.computeBoundingSphere();const targets:THREE.Object3D[]=[];scene.traverseVisible(o=>{if(o.userData.semanticKind&&['HU','module','actor','demo-stock'].includes(o.userData.semanticKind)){if(o instanceof THREE.InstancedMesh&&o.userData.demoShift)o.computeBoundingSphere();targets.push(o);}});
+     setCamera(camera,(base[1]-base[0])*(p.zoom??1),p.vp);camera.position.sub(p.shift);camera.updateMatrixWorld();motion?.setView(camera);apply(p.variant);scene.updateMatrixWorld(true);if(!layout)for(const h of hu)h.mesh.computeBoundingSphere();const targets:THREE.Object3D[]=[];scene.traverseVisible(o=>{if(o.userData.semanticKind&&['HU','module','actor','demo-stock','robot'].includes(o.userData.semanticKind)){if(o instanceof THREE.InstancedMesh&&o.userData.demoShift)o.computeBoundingSphere();targets.push(o);}});
     try{
       const ray=new THREE.Raycaster();ray.layers.enable(1);ray.setFromCamera(new THREE.Vector2((x-p.vp.x)/p.vp.w*2-1,-(y-p.vp.y)/p.vp.h*2+1),camera);
      for(const hit of ray.intersectObjects(targets,true)){
@@ -489,6 +494,17 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   workers:variantWorkers,
   setLayoutPlan,installLayoutVariant:setLayoutPlan,
    setInventory,setMotion,
+   setAutomation(next:boolean){
+    if(next===automation)return;
+    motion?.setAutomation(next);automation=next;if(!next)selectedRobot=null;
+    labels.B.innerHTML=next?'<b>C</b><span>Автоматизация · демонстрация</span>':'<b>B</b><span>После перестройки<small>Спокойный ритм</small></span>';
+    delete labelW.B;delete labelH.B;version++;draw();
+   },
+   robotSnapshot:()=>motion?.robotSnapshot(t)??null,
+   robotsReady:()=>motion?.robotsReady()??false,
+   onRobotsReady(f:()=>void){robotsListeners.add(f);},
+   robot:(id:string)=>motion?.robot(id,t),
+   setSelectedRobot(id:string|null){if(id===selectedRobot)return;selectedRobot=id;draw();},
    inventoryBounds:(id:string,v:Variant)=>inventory?.bounds(id,v)??null,
    inventorySnapshot:()=>inventory?.snapshot()??null,
    motionSnapshot:()=>motion?.snapshot()??null,

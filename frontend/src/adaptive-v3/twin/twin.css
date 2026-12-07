@@ -312,6 +312,12 @@ button.tw-issue:hover{background:rgba(255,255,255,.8)}
 /* two ways to compare, right in the dock */
 .tw-modeseg{display:flex;gap:2px;padding:3px;border-radius:999px;background:var(--faint)}
 .tw-modeseg .tw-dbtn{height:44px}
+.tw-copyseg .tw-dbtn{white-space:nowrap;padding-inline:12px;font-size:12px}
+.tw-copyseg .tw-dbtn[aria-pressed="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 4px rgba(16,32,30,.14)}
+.tw-copyseg .tw-dbtn[data-copy="C"][aria-pressed="true"]{color:#274cb6}
+.tw-robots-status{color:#274cb6;font-size:11px;line-height:1.45}
+.tw-sheet-sel:has(#tw-rstatus){top:calc(124px + var(--safe-t))}
+@media (max-width:719px){.tw-copyseg{display:none}}
 .tw-modeseg .tw-dbtn[aria-checked="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 4px rgba(16,32,30,.14)}
 .tw-modeseg .tw-dbtn[aria-checked="true"] .tw-mi{color:var(--accent)}
 /* the selection card is a right panel too; next to another open panel it takes the column to its left */

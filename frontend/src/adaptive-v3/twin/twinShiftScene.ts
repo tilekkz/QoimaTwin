@@ -10,6 +10,8 @@ import type {Effects,Variant} from './twinScenario';
 import {createTwinShiftGenerator} from './twinShift';
 import type {ShiftPose} from './twinShiftRoutes';
 import {shiftProblemActive} from './twinShiftProblems';
+import {createTwinRobotsAsync,type TwinRobots} from './twinRobots';
+import {createTwinRobotsScene} from './twinRobotsScene';
 
 type Part={mesh:THREE.InstancedMesh;tint:boolean;poses:THREE.Matrix4[];carry:THREE.Matrix4[];work:THREE.Matrix4[];seat:THREE.Matrix4;rest:THREE.Matrix4};
 type Batch={mesh:THREE.InstancedMesh;count:number;native:boolean};
@@ -19,12 +21,15 @@ const CART_SIDES=[-.28,.28],CART_AXLES=[0,.66],WHEEL_SIDES=[-.54,.54],WHEEL_AXLE
  * All dynamic buffers live on layer 1, outside the warehouse's static depth cache. */
 export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,policy:RoutePolicy,plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null){
  let generator=createTwinShiftGenerator(bundle,policy,plan,access),at=0,variant:Variant='A',disposed=false,effects:Effects='full',detail=true,viewReady=false,clipPadX=0,clipPadY=0;
+ let automation=false,robots:TwinRobots|undefined,robotScene:ReturnType<typeof createTwinRobotsScene>|undefined,robotsBuild:AbortController|undefined;
+ const robotsReady=new Set<()=>void>();
+ let currentPlan=plan,viewCamera:THREE.OrthographicCamera|undefined;
  const root=new THREE.Group();root.name='twin_seeded_demo_shift';root.userData.demoShift=true;
  const owned:(THREE.BufferGeometry|THREE.Material)[]=[],batches:Batch[]=[],parts:Part[]=[],saved:{node:THREE.Object3D;visible:boolean}[]=[];
  const own=<T extends THREE.BufferGeometry|THREE.Material>(r:T)=>{owned.push(r);return r;};
  const temp=new THREE.Object3D(),matrix=new THREE.Matrix4(),partMatrix=new THREE.Matrix4(),color=new THREE.Color(),workerMatrices=generator.actors.map(()=>new THREE.Matrix4());
  const viewMatrix=new THREE.Matrix4(),viewPoint=new THREE.Vector3(),nativeVisibleIds:string[]=[],farVisibleIds:string[]=[];
- function setView(camera:THREE.OrthographicCamera){viewMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);clipPadX=6*camera.zoom/(camera.right-camera.left);clipPadY=6*camera.zoom/(camera.top-camera.bottom);viewReady=true;}
+ function setView(camera:THREE.OrthographicCamera){viewMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);clipPadX=6*camera.zoom/(camera.right-camera.left);clipPadY=6*camera.zoom/(camera.top-camera.bottom);viewReady=true;viewCamera=camera;robotScene?.setView(camera);}
  function inView(p:ShiftPose){if(!viewReady)return true;viewPoint.set(p.x,p.y+1,p.z).applyMatrix4(viewMatrix);return Math.abs(viewPoint.x)<=1+clipPadX&&Math.abs(viewPoint.y)<=1+clipPadY;}
  function batch(geometry:THREE.BufferGeometry,material:THREE.Material,capacity:number){
   const mesh=new THREE.InstancedMesh(geometry,material,capacity);mesh.name='demo_shift_batch';mesh.frustumCulled=false;mesh.layers.set(1);mesh.userData.demoShift=true;mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);root.add(mesh);const b={mesh,count:0,native:false};batches.push(b);return b;
@@ -105,8 +110,11 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  const base=new THREE.Matrix4();
  function apply(v:Variant,t:number){
   if(disposed)return;const f=generator.sample(v,t);variant=v;at=t=f.at;for(const b of batches)b.count=0;let nativeIndex=0;nativeVisibleIds.length=0;farVisibleIds.length=0;
+  const automated=automation&&v==='B'?robots:undefined,robotFrame=automated?.at(t);
+  if(automated&&robotFrame)robotScene?.apply(robotFrame.robots,automated.docks);else robotScene?.hide();
   for(let i=0;i<f.workers.length;i++){
-   const p=f.workers[i];if(!inView(p))continue;const driver=p.vehicle!==null,m=workerMatrices[i],shift=p.cart?-.48:0;
+   const source=f.workers[i];if(automated&&source.vehicle!==null)continue;
+   const p=automated?.workerAt(source,t)??source;if(!inView(p))continue;const driver=p.vehicle!==null,m=workerMatrices[i],shift=p.cart?-.48:0;
    pose(p,m,Math.sin(p.yaw)*shift,driver?.4:0,Math.cos(p.yaw)*shift);
    if(driver){const veh=f.vehicles[p.vehicle!];pose(veh,m,0,.27,0);}
    if(far&&!detail&&!driver){far.mesh.setMatrixAt(far.count,m);far.mesh.setColorAt(far.count++,color.set(WORKER_ROLE_DEFINITIONS[p.role].color));farVisibleIds.push(p.id);}
@@ -119,8 +127,9 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   }
   for(const part of parts){part.mesh.count=nativeIndex;part.mesh.userData.semanticIds=nativeVisibleIds;part.mesh.instanceMatrix.needsUpdate=true;if(part.tint&&part.mesh.instanceColor)part.mesh.instanceColor.needsUpdate=true;}
   if(far){far.mesh.userData.semanticIds=farVisibleIds;if(far.mesh.instanceColor)far.mesh.instanceColor.needsUpdate=true;}
-  for(const p of f.vehicles)if(inView(p)){pose(p,base);forklift(base,p.loaded);}
-  for(const p of f.belt)if(p.visible){pose(p,base);cargo(base,false);}
+  if(!automated)for(const p of f.vehicles)if(inView(p)){pose(p,base);forklift(base,p.loaded);}
+  if(robotFrame){for(const p of robotFrame.belt){pose(p,base);cargo(base,false);}}
+  else for(const p of f.belt)if(p.visible){pose(p,base);cargo(base,false);}
   for(const p of f.staging)if(p.visible){pose(p,base);cargo(base,true,p.kind==='oversize');}
   // The rejected oversize pallet is beside LONG, placed from the plan-derived fleet path.
   if(shiftProblemActive('slot-fit',v,t)){pose(generator.rejectedPallet,base);cargo(base,true,true);if(effects!=='off')put(alerts,base,0,1.7,0,2,2,2);}
@@ -129,11 +138,30 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   for(const b of batches){if(b.native)continue;b.mesh.count=b.count;b.mesh.instanceMatrix.needsUpdate=true;}
   root.updateWorldMatrix(true,false);
  }
- function actorPosition(v:Variant,t:number,id:string):XYZ|undefined{const p=generator.sample(v,t).workers.find(w=>w.id===id);if(!p)return undefined;const offset=p.cart?-.48:0;return[p.x+Math.sin(p.yaw)*offset,p.vehicle!==null?2.45:2.1,p.z+Math.cos(p.yaw)*offset];}
+ function actorPosition(v:Variant,t:number,id:string):XYZ|undefined{const source=generator.sample(v,t).workers.find(w=>w.id===id);if(!source)return undefined;const active=automation&&v==='B'?robots:undefined;if(active&&source.vehicle!==null)return undefined;const p=active?.workerAt(source,t)??source,offset=p.cart?-.48:0;return[p.x+Math.sin(p.yaw)*offset,p.vehicle!==null?2.45:2.1,p.z+Math.cos(p.yaw)*offset];}
  function workers(v:Variant,t:number){return generator.workers(v,t);}
- function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;const nextGenerator=createTwinShiftGenerator(bundle,policy,next,nextAccess);generator=nextGenerator;apply(variant,at);}
+ function mountRobots(){if(!robots||robotScene)return;robotScene=createTwinRobotsScene(scene,robots.at(at).robots,robots.docks.length);if(viewCamera)robotScene.setView(viewCamera);}
+ // The C schedule takes several seconds of CPU. Build it in idle slices as soon as
+ // the B plan is known, so switching to C is instant and never freezes a frame.
+ function buildRobots(){
+  robotsBuild?.abort();const control=new AbortController(),source=generator;robotsBuild=control;
+  createTwinRobotsAsync(bundle,currentPlan,source,control.signal).then(next=>{
+   if(disposed||control.signal.aborted||source!==generator)return;robotsBuild=undefined;robots=next;
+   if(automation){mountRobots();apply(variant,at);}for(const f of robotsReady)f();
+  },error=>{if(!control.signal.aborted)console.error('C schedule failed',error);});
+ }
+ function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;generator=createTwinShiftGenerator(bundle,policy,next,nextAccess);currentPlan=next;robots=undefined;robotScene?.dispose();robotScene=undefined;buildRobots();apply(variant,at);}
+ function setAutomation(next:boolean){
+  automation=next;
+  if(next)mountRobots();else {robotScene?.dispose();robotScene=undefined;}
+ }
  function snapshot(){return generator.snapshot(at);}
- function dispose(){if(disposed)return;disposed=true;root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
- return {apply,actorPosition,workers,setPlan,snapshot,setView,routeSummary:()=>{let A_m=0,B_m=0,count=0;for(const a of generator.actors)if(a.cart||a.vehicle!==null){A_m+=a.paths.A.length*2;B_m+=a.paths.B.length*2;count++;}return {count,A_m,B_m};},actorInfo:(id:string)=>{const a=generator.actors.find(a=>a.id===id);return a?{id:a.id,role:a.role,extra:a.extra,zone:a.zone,A_m:a.paths.A.length*2,B_m:a.paths.B.length*2,vehicle:a.vehicle===null?null:generator.fleet[a.vehicle].id}:null;},summary:(v:Variant,t:number)=>generator.sample(v,t).summary,carrierFrames:()=>[],dynamicObjects:()=>[root],setEffects:(v:Effects)=>{effects=v;},setDetail:(v:boolean)=>{detail=v;},dispose};
+ function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();robotsReady.clear();robotScene?.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
+ buildRobots();
+ return {apply,actorPosition,workers,setPlan,snapshot,setView,setAutomation,
+  robotsReady:()=>!!robots,onRobotsReady:(f:()=>void)=>{robotsReady.add(f);return ()=>robotsReady.delete(f);},
+  robotSnapshot:(t:number)=>automation?robots?.snapshot(t)??null:null,
+  robot:(id:string,t:number)=>automation?robots?.at(t).robots.find(r=>r.id===id):undefined,
+  routeSummary:()=>{let A_m=0,B_m=0,count=0;for(const a of generator.actors)if(a.cart||a.vehicle!==null){A_m+=a.paths.A.length*2;B_m+=a.paths.B.length*2;count++;}return {count,A_m,B_m};},actorInfo:(id:string)=>{const a=generator.actors.find(a=>a.id===id);return a?{id:a.id,role:a.role,extra:a.extra,zone:a.zone,A_m:a.paths.A.length*2,B_m:a.paths.B.length*2,vehicle:a.vehicle===null?null:generator.fleet[a.vehicle].id}:null;},summary:(v:Variant,t:number)=>generator.sample(v,t).summary,carrierFrames:()=>[],dynamicObjects:()=>[root],setEffects:(v:Effects)=>{effects=v;},setDetail:(v:boolean)=>{detail=v;},dispose};
 }
 export type TwinShiftScene=ReturnType<typeof createTwinShiftScene>;

@@ -30,12 +30,13 @@ type Rect={min:[number,number];max:[number,number]};
 /** Conservative, metre-grid computed aisles, used only by the labelled demo fleet
  * and gate crew. Every edge is checked against the actual A/B equipment envelopes.
  * This is geometry for visual motion, never physical handling admission. */
-export function createShiftAisles(bundle:WarehouseBundle,plan:WarehouseLayoutPlan|null,radius:number){
+export function createShiftAisles(bundle:WarehouseBundle,plan:WarehouseLayoutPlan|null,radius:number,blocked:readonly Rect[]=[]){
  const floor=plan?.floor_bounds??(bundle.layout.data.envelope as {bounds:V3Bounds}).bounds;
  const conveyor=bundle.layout.data.conveyor as {physical_modules:{floor_bounds_xz:Rect}[];packing_stations:{table_origin:XYZ;table_dimensions_m:XYZ}[]};
  const rects:Rect[]=(plan?.modules??bundle.layout.modules).map(m=>({min:[m.outer_bounds_world.min[0],m.outer_bounds_world.min[2]],max:[m.outer_bounds_world.max[0],m.outer_bounds_world.max[2]]}));
  for(const c of conveyor.physical_modules)rects.push(c.floor_bounds_xz);
  for(const p of conveyor.packing_stations)rects.push({min:[p.table_origin[0]-p.table_dimensions_m[0]/2,p.table_origin[2]-p.table_dimensions_m[2]/2],max:[p.table_origin[0]+p.table_dimensions_m[0]/2,p.table_origin[2]+p.table_dimensions_m[2]/2]});
+ rects.push(...blocked);
  const minX=floor.min[0]+radius+.02,minZ=floor.min[2]+radius+.02,maxX=floor.max[0]-radius-.02,maxZ=floor.max[2]-radius-.02;
  const nx=Math.floor(maxX-minX)+1,nz=Math.floor(maxZ-minZ)+1,size=nx*nz,free=new Uint8Array(size),previous=new Int32Array(size),queue=new Int32Array(size);
  const clear=(x:number,z:number)=>x>=minX&&x<=maxX&&z>=minZ&&z<=maxZ&&rects.every(b=>x<b.min[0]-radius-.02||x>b.max[0]+radius+.02||z<b.min[1]-radius-.02||z>b.max[1]+radius+.02);
