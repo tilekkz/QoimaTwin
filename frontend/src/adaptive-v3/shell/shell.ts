@@ -15,6 +15,7 @@ export const SECTIONS=[
  {href:'staff-v3.html',label:'Команда',hint:'24 работника и их роли'},
  {href:'skills-v3.html',label:'Навыки',hint:'Допуски к постам и технике'},
  {href:'stand-v3.html',label:'Модели',hint:'Стенд принятых 3D-моделей'},
+ {href:'builder-v3.html',label:'Конструктор',hint:'Свой склад: зоны, стеллажи, люди, товар'},
 ] as const;
 
 const LOGO='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11.5" cy="11" r="5.6"/><path d="M15.6 15.2l3.6 3.6"/></svg>';

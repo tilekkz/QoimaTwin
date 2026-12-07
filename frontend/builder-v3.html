@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#E9EFEC"/><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%230E8076'/%3E%3Ccircle cx='20' cy='19' r='9' fill='none' stroke='white' stroke-width='3.4'/%3E%3Cpath d='M24 23l6 6' stroke='white' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E"/><title>Конструктор склада · QoimaTwin V3</title></head>
+<body>
+  <header class="site-header"><a class="brand" href="home-v3.html"><span class="brand-mark" aria-hidden="true">Q</span><span><strong>QoimaTwin</strong><small>Конструктор / V3</small></span></a></header>
+  <main id="builder" class="bd" data-phase="initial">
+    <div id="bd-view" class="bd-view" aria-label="3D-модель склада"></div>
+    <p class="bd-hint">Левая кнопка — вращать · правая — сдвигать · колесо — масштаб · клик — выбрать</p>
+
+    <aside class="bd-left glass" aria-label="Склад">
+      <div class="bd-row">
+        <label for="bd-select" class="bd-label">Склад</label>
+        <select id="bd-select"></select>
+      </div>
+      <p id="bd-status" class="bd-status" role="status" aria-live="polite">Подключаемся к API…</p>
+      <details id="bd-new" class="bd-box">
+        <summary>Новый склад или вариант</summary>
+        <form id="bd-create" class="bd-form">
+          <label>ID <input name="warehouse_id" required pattern="[a-z0-9][a-z0-9_\-]{0,63}" placeholder="almaty-01"/></label>
+          <label>Название <input name="name" placeholder="Склад Алматы"/></label>
+          <label>Основа <select name="base"><option value="blank">Пустой зал</option><option value="qoima-144x72">Шаблон Qoima 144×72</option><option value="fork">Вариант текущего склада</option></select></label>
+          <div class="bd-dims"><label>Ширина X, м <input name="w" type="number" min="1" step="0.5" value="60"/></label><label>Длина Z, м <input name="l" type="number" min="1" step="0.5" value="30"/></label><label>Высота, м <input name="h" type="number" min="1" step="0.1" value="8"/></label></div>
+          <button type="submit">Создать</button>
+        </form>
+      </details>
+      <section id="bd-summary" class="bd-summary" aria-label="Расчёт"></section>
+      <section aria-labelledby="bd-issues-title">
+        <h2 id="bd-issues-title">Проверки <span id="bd-issue-count"></span></h2>
+        <ul id="bd-issues" class="bd-issues"></ul>
+      </section>
+      <details class="bd-box"><summary>История версий</summary><ul id="bd-versions" class="bd-versions"></ul></details>
+    </aside>
+
+    <aside class="bd-right glass" aria-label="Редактор">
+      <div class="bd-row">
+        <label for="bd-collection" class="bd-label">Раздел</label>
+        <select id="bd-collection"></select>
+      </div>
+      <ul id="bd-items" class="bd-items" aria-label="Объекты раздела"></ul>
+      <div class="bd-editor">
+        <div class="bd-editor-head"><strong id="bd-editing">Новый объект</strong><button id="bd-new-item" type="button" class="bd-link">+ Новый</button></div>
+        <textarea id="bd-json" spellcheck="false" aria-label="Объект в JSON" rows="13"></textarea>
+        <p id="bd-edit-error" class="bd-error" role="alert"></p>
+        <div class="bd-actions"><button id="bd-save" type="button">Сохранить</button><button id="bd-delete" type="button" class="bd-danger">Удалить</button></div>
+      </div>
+      <section id="bd-pick" class="bd-pick" aria-live="polite" hidden></section>
+    </aside>
+  </main>
+  <script type="module" src="/src/adaptive-v3/builder/builderPage.ts"></script>
+  <script type="module" src="/src/adaptive-v3/shell/shell.ts"></script>
+</body>
+</html>
