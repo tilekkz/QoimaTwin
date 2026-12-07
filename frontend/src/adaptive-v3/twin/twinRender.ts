@@ -501,6 +501,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
     delete labelW.B;delete labelH.B;version++;draw();
    },
    robotSnapshot:()=>motion?.robotSnapshot(t)??null,
+   dispatcherSnapshot:()=>motion?.dispatcherSnapshot(t)??null,
    robotsReady:()=>motion?.robotsReady()??false,
    onRobotsReady(f:()=>void){robotsListeners.add(f);},
    robot:(id:string)=>motion?.robot(id,t),

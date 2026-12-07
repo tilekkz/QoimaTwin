@@ -165,6 +165,10 @@ type GroundRobot = {
   id: string; kind: GroundKind; dock: Dock; soc: number; ready: number; slot:number;
   runs: Run[]; x: Float32Array; z: Float32Array;
 };
+export type AssignmentOutcome='chosen'|'later-finish'|'path-conflict'|'needs-charge'|'not-tried';
+/** One greedy assignment as it was decided: candidates in ETA order with why each lost. */
+export type AssignmentDecision={task_id:string;release_s:number;at_s:number;finish_s:number;robot_id:string;kind:GroundKind;action:string;charging:boolean;
+  candidates:{robot_id:string;eta_s:number;outcome:AssignmentOutcome}[]};
 type Itinerary = {path:ShiftPath;stops:{at:number;picker?:string}[];drop:number};
 
 const STEP=.5, PRE=260/STEP, LAST=PRE+(SHIFT_DURATION_S+600)/STEP;
@@ -544,26 +548,29 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
     return batch;
   }).filter(batch=>batch.length).sort((a,b)=>a.at(-1)!.job.release-b.at(-1)!.job.release);
   const delivered:Run[]=[];
+  // Dispatcher log: what the greedy assignment actually compared for every task. Recording
+  // only; it never feeds back into the choice, so the schedule is identical with or without it.
+  const decisions:AssignmentDecision[]=[];
   for(const batch of batches){
     yield;
     const {actor,job}=batch[0],release=batch.at(-1)!.job.release;
     const actors=[...new Set(batch.map(order=>order.actor))].sort((a,b)=>b.paths.B.length-a.paths.B.length);
     const pickupRelease=new Map(batch.map(({actor,job})=>[actor.id,job.release]));
     const kind=actor.cart?'amr':'agv';
-    const candidates=ground.filter(r=>r.kind===kind).sort((a,b)=>{
-      const estimate=(r:GroundRobot)=>Math.max(r.ready,toTick(release))
-        +(distance(r.dock.position,actor.paths.B.points[0])+distance(r.dock.position,finish(actor.paths.B)))/ROBOT_ASSUMPTIONS[kind].speed_m_s/STEP;
-      return estimate(a)-estimate(b);
-    });
+    const estimate=(r:GroundRobot)=>Math.max(r.ready,toTick(release))
+      +(distance(r.dock.position,actor.paths.B.points[0])+distance(r.dock.position,finish(actor.paths.B)))/ROBOT_ASSUMPTIONS[kind].speed_m_s/STEP;
+    const candidates=ground.filter(r=>r.kind===kind).sort((a,b)=>estimate(a)-estimate(b));
+    const tried=kind==='amr'?10:8,outcomes=new Map<string,AssignmentOutcome>();
     const task={id:actor.id+'-'+job.index,orders:batch.map(({actor,job})=>actor.id+'-'+job.index),release_s:release,
       action:kind==='amr'?'Отбор с '+actors.map(a=>a.id).join(', ')+' → упаковка':'Перевозка паллеты'};
     let chosen:Run|undefined,best:GroundRobot|undefined;
-    for(const robot of candidates.slice(0,kind==='amr'?10:8)){
+    for(const robot of candidates.slice(0,tried)){
       const itineraryForRobot=itinerary(robot,actors);
       const inbound=itineraryForRobot.stops[0].at/ROBOT_ASSUMPTIONS[kind].speed_m_s;
       const first=Math.max(0,robot.ready,toTick(Math.max(job.release,release-inbound)));
       const minTicks=itineraryForRobot.path.length/ROBOT_ASSUMPTIONS[kind].speed_m_s/STEP;
-      if(first+minTicks>(chosen?.finish??LAST-1))continue;
+      if(first+minTicks>(chosen?.finish??LAST-1)){outcomes.set(robot.id,'later-finish');continue;}
+      outcomes.set(robot.id,'path-conflict');
       const gap=first-robot.ready;
       const wantsCharge=robot.soc<mandatory || robot.soc<opportunity&&gap>=chargeTicks
         || robot.soc-(minTicks*STEP+50)/runtime(kind)<mandatory;
@@ -573,11 +580,15 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
         const run=trip(robot,itineraryForRobot,start,{...task,release_s:job.release},pickupRelease);
         if(!run)continue;
         if(wantsCharge){run.battery=target;run.charging=true;}
+        outcomes.set(robot.id,wantsCharge?'needs-charge':'later-finish');
         if(!chosen||run.finish<chosen.finish){chosen=run;best=robot;}
         break;
       }
     }
     if(!chosen||!best)continue;
+    decisions.push({task_id:task.id,release_s:release,at_s:timeAt(chosen.start),finish_s:timeAt(chosen.finish),robot_id:best.id,kind,action:task.action,
+      charging:chosen.charging,candidates:candidates.map((r,i)=>({robot_id:r.id,eta_s:Math.round(timeAt(estimate(r))*10)/10,
+        outcome:r===best?'chosen':i<tried?outcomes.get(r.id)??'path-conflict':'not-tried'}))});
     best.runs.push(chosen);
     best.soc=cap(chosen.battery-(chosen.finish-chosen.start)*STEP/runtime(kind));
     best.ready=chosen.finish+2;
@@ -708,6 +719,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
   return {
     at,docks,workerAt,packingJobs,
     demand:orders.map(({actor,job})=>({id:actor.id+'-'+job.index,kind:actor.cart?'amr':'agv',release_s:job.release})),
+    decisions,
     deliveries:delivered.flatMap(run=>run.task.orders!.map(id=>({id,at_s:run.loadedTo}))),
     snapshot(t:number) {
       const {robots}=at(t);
@@ -727,7 +739,10 @@ export type TwinRobots=ReturnType<typeof createTwinRobots>;
 /** The same schedule computed in idle slices (~7 s of work on a laptop), so the
  * page keeps drawing while C is prepared in the background. */
 export function createTwinRobotsAsync(bundle: WarehouseBundle, plan: WarehouseLayoutPlan|null, shift: TwinShiftGenerator, signal?: AbortSignal):Promise<TwinRobots> {
-  const steps=buildTwinRobots(bundle,plan,shift);
+  return runInIdle(buildTwinRobots(bundle,plan,shift),signal);
+}
+/** Drives a generator in idle slices so long precomputation never blocks drawing. */
+export function runInIdle<T>(steps:Generator<unknown,T>, signal?: AbortSignal):Promise<T> {
   const idle=typeof requestIdleCallback==='function'
     ?(run:(budget:()=>number)=>void)=>requestIdleCallback(deadline=>run(()=>deadline.timeRemaining()),{timeout:120})
     :(run:(budget:()=>number)=>void)=>setTimeout(()=>{const end=performance.now()+6;run(()=>end-performance.now());},0);

@@ -5,6 +5,8 @@ import {
  type ControlAlertItem,
  type ControlAlertLevel,
  type ControlCopy,
+ type ControlDispatcherModel,
+ type ControlDispatcherWhy,
  type ControlFleetRow,
  type ControlKpiItem,
  type ControlTowerSnapshot,
@@ -38,6 +40,43 @@ const CHEVRON_SVG='<svg class="tw-ct-chev" viewBox="0 0 16 16" aria-hidden="true
 const CLOSE_SVG='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
 
 const esc=(s:string)=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]!));
+const safeDomId=(s:string)=>s.replace(/[^a-zA-Z0-9_-]/g,'_');
+
+
+function renderWhyBlock(whyId:string,why:ControlDispatcherWhy,isOpen:boolean):string{
+ const inputsHtml=why.inputs.length
+  ?`<table class="tw-ct-why-tbl">
+     <thead><tr><th>Параметр</th><th>Значение</th><th>Источник</th></tr></thead>
+     <tbody>
+      ${why.inputs.map(inp=>`
+       <tr>
+        <td>${esc(inp.label)}</td>
+        <td class="tw-ct-why-val">${esc(inp.valueText)}</td>
+        <td class="tw-ct-why-src"><code>${esc(inp.source)}</code></td>
+       </tr>
+      `).join('')}
+     </tbody>
+    </table>`
+  :'<p class="tw-ct-why-text tw-ct-why-muted">Входные данные не указаны.</p>';
+ return `
+  <div class="tw-ct-why-body" id="${esc(whyId)}"${isOpen?'':' hidden'}>
+   <ol class="tw-ct-why-steps">
+    <li class="tw-ct-why-step">
+     <span class="tw-ct-why-label">Входные данные</span>
+     ${inputsHtml}
+    </li>
+    <li class="tw-ct-why-step">
+     <span class="tw-ct-why-label">Правило</span>
+     <p class="tw-ct-why-text">${esc(why.rule)}</p>
+    </li>
+    <li class="tw-ct-why-step">
+     <span class="tw-ct-why-label">Результат</span>
+     <p class="tw-ct-why-text">${esc(why.result)}</p>
+    </li>
+   </ol>
+  </div>
+ `;
+}
 
 export function createControlTower(options:ControlTowerOptions):ControlTowerHandle{
  const {host,button,getSnapshot,onToggle,onFocusZone,onHoverZone,onFocusPoint}=options;
@@ -90,6 +129,14 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
    </div>
   </section>
 
+  <section class="tw-ct-card" data-ct-section="dispatcher" aria-label="Диспетчер (правила)">
+   <button type="button" class="tw-ct-sec-head" data-ct-collapse="dispatcher" aria-expanded="true" aria-controls="tw-ct-sec-dispatcher">
+    <span class="tw-ct-sec-left"><span class="tw-ct-sec-title">Диспетчер (правила)</span><span class="tw-ct-sec-count" data-ct-disp-count></span></span>
+    <span class="tw-ct-sec-right"><span class="tw-ct-tag">Измерено моделью</span>${CHEVRON_SVG}</span>
+   </button>
+   <div class="tw-ct-sec-body" id="tw-ct-sec-dispatcher" data-ct-disp-body></div>
+  </section>
+
   <section class="tw-ct-card" data-ct-section="alerts" aria-label="Лента тревог и событий">
    <button type="button" class="tw-ct-sec-head" data-ct-collapse="alerts" aria-expanded="true" aria-controls="tw-ct-sec-alerts">
     <span class="tw-ct-sec-left"><span class="tw-ct-sec-title">Тревоги и события</span><span class="tw-ct-sec-count" data-ct-alerts-count></span></span>
@@ -128,6 +175,8 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
  const dataSections=[...panel.querySelectorAll<HTMLElement>('[data-ct-section]')];
  const kpiGrid=panel.querySelector<HTMLElement>('[data-ct-kpi-grid]')!;
  const kpiDetail=panel.querySelector<HTMLElement>('[data-ct-kpi-detail]')!;
+ const dispCountEl=panel.querySelector<HTMLElement>('[data-ct-disp-count]')!;
+ const dispBody=panel.querySelector<HTMLElement>('[data-ct-disp-body]')!;
  const alertsCountEl=panel.querySelector<HTMLElement>('[data-ct-alerts-count]')!;
  const filterBtns=[...panel.querySelectorAll<HTMLButtonElement>('[data-ct-filter]')];
  const alertsList=panel.querySelector<HTMLElement>('[data-ct-alerts-list]')!;
@@ -139,10 +188,14 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
  let alertFilter:AlertFilter='all';
  let expandedKpiId:string|null=null;
  let focusedAlertId:string|null=null;
+ let focusedDispAlertId:string|null=null;
  let selectedRobotId:string|null=null;
+ let dispRulesExpanded=false;
+ const expandedWhyKeys=new Set<string>();
  let lastRenderMs=-Infinity;
  let lastKpiIds='';
  let lastKpiDetailKey='';
+ let lastDispatcherKey='';
  let lastAlertsKey='';
  let lastFleetKey='';
  let currentKpis:ControlKpiItem[]=[];
@@ -303,6 +356,213 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
   `;
  }
 
+ function renderDispatcher(dispatcher:ControlDispatcherModel|null,hasDispatcher:boolean,copyCode:'A'|'B'|'C'){
+  const countText=dispatcher?dispatcher.countLabel:'';
+  if(dispCountEl.textContent!==countText)dispCountEl.textContent=countText;
+
+  const key=JSON.stringify([copy,copyCode,hasDispatcher,dispatcher]);
+  if(key===lastDispatcherKey)return;
+  lastDispatcherKey=key;
+
+  if(!dispatcher){
+   if(!hasDispatcher){
+    dispBody.innerHTML='<div class="tw-ct-empty"><span>Данные диспетчера (правила) не переданы в текущем снимке модели.</span></div>';
+    return;
+   }
+   dispBody.innerHTML=`
+    <div class="tw-ct-empty">
+     <span>В копии ${esc(copyCode)} диспетчер не активен: подсказки доступны в копии A, автоматическое управление — в копии C.</span>
+     <button type="button" class="tw-ct-jump" data-ct-jump-a>Перейти к копии A</button>
+    </div>
+   `;
+   return;
+  }
+
+  const rulesSection=dispatcher.rules.length
+   ?`
+    <div class="tw-ct-drules-list" id="tw-ct-disp-rules"${dispRulesExpanded?'':' hidden'}>
+     ${dispatcher.rules.map(r=>`
+      <div class="tw-ct-drule-row">
+       <div class="tw-ct-drule-top">
+        <b>${esc(r.title)}</b>
+        <span class="tw-ct-drule-thr">${esc(r.thresholdText)}</span>
+       </div>
+       <div class="tw-ct-drule-meta">
+        <code>${esc(r.metric)}</code>
+        ${r.window_s!==null?`<span>окно ${r.window_s} с</span>`:''}
+        ${r.horizon_s!==null?`<span>горизонт ${r.horizon_s} с</span>`:''}
+       </div>
+       ${r.text?`<p class="tw-ct-drule-text">${esc(r.text)}</p>`:''}
+      </div>
+     `).join('')}
+    </div>
+   `
+   :'';
+
+  const alertsHtml=dispatcher.alerts.length
+   ?`<div class="tw-ct-dlist">
+     ${dispatcher.alerts.map(a=>{
+      const whyKey=`${dispatcher.copy}:alert:${a.id}`;
+      const whyId=`tw-ct-why-${safeDomId(whyKey)}`;
+      const isWhyOpen=expandedWhyKeys.has(whyKey);
+      const isFocused=focusedDispAlertId===a.id;
+      return `
+       <article class="tw-ct-ditem" data-disp-alert="${esc(a.id)}" data-status="${a.statusTone}">
+        <button type="button" class="tw-ct-ditem-focus" data-disp-focus-zone="${esc(a.zone_id)}" data-disp-alert-id="${esc(a.id)}" aria-pressed="${String(isFocused)}">
+         <span class="tw-ct-ditem-top">
+          <span class="tw-ct-dstatus" data-tone="${a.statusTone}">${esc(a.statusLabel)}</span>
+          <span class="tw-ct-dzone" title="${esc(a.zoneLabel)} (${esc(a.zone_id)})">${esc(a.zoneLabel)}</span>
+         </span>
+         <span class="tw-ct-dtitle">${esc(a.title)}</span>
+         <span class="tw-ct-dtiming">${esc(a.timingText)}</span>
+         ${a.text?`<span class="tw-ct-dtext">${esc(a.text)}</span>`:''}
+        </button>
+        <div class="tw-ct-dfoot">
+         <span class="tw-ct-drule-chip" title="Правило: ${esc(a.rule_id)}">${esc(a.ruleTitle)}</span>
+         <button type="button" class="tw-ct-why-btn" data-why-key="${esc(whyKey)}" aria-expanded="${String(isWhyOpen)}" aria-controls="${esc(whyId)}">Почему?</button>
+        </div>
+        ${renderWhyBlock(whyId,a.why,isWhyOpen)}
+       </article>
+      `;
+     }).join('')}
+    </div>`
+   :'<div class="tw-ct-dempty">Активных прогнозов к текущему моменту нет.</div>';
+
+  const recsHtml=dispatcher.recommendations.length
+   ?`<div class="tw-ct-dlist">
+     ${dispatcher.recommendations.map(r=>{
+      const whyKey=`${dispatcher.copy}:rec:${r.id}`;
+      const whyId=`tw-ct-why-${safeDomId(whyKey)}`;
+      const isWhyOpen=expandedWhyKeys.has(whyKey);
+      const zonePart=r.zone_id
+       ?`<button type="button" class="tw-ct-dzone-btn" data-disp-focus-zone="${esc(r.zone_id)}" title="Показать зону ${esc(r.zoneLabel)}">${esc(r.zoneLabel)}</button>`
+       :`<span class="tw-ct-dzone">${esc(r.zoneLabel)}</span>`;
+      const outcomeHtml=r.applied
+       ?`<div class="tw-ct-drec-state" data-state="applied">${esc(r.statusLabel)}</div>`
+       :`<div class="tw-ct-drec-state" data-state="missed">${esc(r.statusLabel)}${r.outcome?`<span class="tw-ct-drec-note"> · ${esc(r.outcome)}</span>`:''}</div>`;
+      return `
+       <article class="tw-ct-ditem" data-disp-rec="${esc(r.id)}" data-applied="${String(r.applied)}">
+        <div class="tw-ct-ditem-top">
+         ${zonePart}
+         <span class="tw-ct-dtime">${esc(r.timeLabel)}</span>
+        </div>
+        <p class="tw-ct-dtext">${esc(r.text)}</p>
+        ${outcomeHtml}
+        <div class="tw-ct-dfoot">
+         <span class="tw-ct-dfoot-note">${r.applied?'Выполнено автоматически':'Режим подсказок'}</span>
+         <button type="button" class="tw-ct-why-btn" data-why-key="${esc(whyKey)}" aria-expanded="${String(isWhyOpen)}" aria-controls="${esc(whyId)}">Почему?</button>
+        </div>
+        ${renderWhyBlock(whyId,r.why,isWhyOpen)}
+       </article>
+      `;
+     }).join('')}
+    </div>`
+   :'<div class="tw-ct-dempty">Рекомендаций к текущему моменту нет.</div>';
+
+  const assignmentsBlock=dispatcher.showAssignments
+   ?`<div class="tw-ct-dsub" data-disp-sub="assignments">
+     <div class="tw-ct-dsub-head"><span>Назначения роботов</span><span class="tw-ct-dsub-cnt">${dispatcher.assignments.length}</span></div>
+     ${dispatcher.assignments.length
+      ?`<div class="tw-ct-dlist">
+        ${dispatcher.assignments.map(a=>{
+         const whyKey=`${dispatcher.copy}:asgn:${a.id}`;
+         const whyId=`tw-ct-why-${safeDomId(whyKey)}`;
+         const isWhyOpen=expandedWhyKeys.has(whyKey);
+         const candsHtml=a.candidates.length
+          ?`<ul class="tw-ct-dcands" aria-label="Кандидаты для ${esc(a.task_id)}">
+            ${a.candidates.map(c=>`
+             <li class="tw-ct-dcand"${c.chosen?' data-chosen="true"':''}>
+              <span class="tw-ct-dcand-id">${esc(c.robot_id)}</span>
+              <span class="tw-ct-dcand-eta">${esc(c.etaLabel)}</span>
+              <span class="tw-ct-dcand-out" data-outcome="${esc(c.outcome)}">${esc(c.outcomeLabel)}</span>
+             </li>
+            `).join('')}
+           </ul>`
+          :'';
+         return `
+          <article class="tw-ct-ditem tw-ct-dasgn" data-disp-asgn="${esc(a.task_id)}">
+           <div class="tw-ct-ditem-top">
+            <span class="tw-ct-drobot-wrap">
+             <span class="tw-ct-drobot"><span class="tw-ct-robot-dot" aria-hidden="true"></span><span>${esc(a.robot_id)}</span></span>
+             <span class="tw-ct-drobot-kind">${esc(a.kindLabel)}</span>
+            </span>
+            <span class="tw-ct-dtime">${esc(a.timeLabel)}</span>
+           </div>
+           <div class="tw-ct-dasgn-task">
+            <span class="tw-ct-dtitle">${esc(a.action)}</span>
+            <span class="tw-ct-dtask-id">${esc(a.task_id)}</span>
+           </div>
+           ${candsHtml}
+           <div class="tw-ct-dfoot">
+            <span class="tw-ct-dfoot-note">Кандидатов: ${a.candidates.length}</span>
+            <button type="button" class="tw-ct-why-btn" data-why-key="${esc(whyKey)}" aria-expanded="${String(isWhyOpen)}" aria-controls="${esc(whyId)}">Почему?</button>
+           </div>
+           ${renderWhyBlock(whyId,a.why,isWhyOpen)}
+          </article>
+         `;
+        }).join('')}
+       </div>`
+      :'<div class="tw-ct-dempty">Назначений роботов к текущему моменту нет.</div>'}
+    </div>`
+   :'';
+
+  const evaluationBlock=dispatcher.evaluation
+   ?`<div class="tw-ct-dsub" data-disp-sub="evaluation">
+     <div class="tw-ct-dsub-head"><span>Проверка прогноза</span><span class="tw-ct-dsub-cnt">${dispatcher.evaluation.summary.total}</span></div>
+     <div class="tw-ct-eval-summary" data-ct-eval-summary>${esc(dispatcher.evaluation.summary.text)}</div>
+     ${dispatcher.evaluation.problems.length
+      ?`<div class="tw-ct-eval-wrap">
+        <table class="tw-ct-eval">
+         <thead>
+          <tr><th>Проблема</th><th>Красная</th><th>Прогноз</th><th>Запас</th></tr>
+         </thead>
+         <tbody>
+          ${dispatcher.evaluation.problems.map(p=>{
+           const titleCell=p.zone_id
+            ?`<button type="button" class="tw-ct-eval-btn" data-disp-focus-zone="${esc(p.zone_id)}" title="${esc(p.zoneLabel)} (${esc(p.zone_id)})">${esc(p.title)}</button>`
+            :`<span>${esc(p.title)}</span>`;
+           const leadTone=p.warnedEarly?'ok':p.unpredictable?'muted':'warn';
+           const reasonRow=p.reason
+            ?`<tr class="tw-ct-eval-reason"><td colspan="4">${esc(p.reason)}</td></tr>`
+            :'';
+           return `
+            <tr${p.unpredictable?' data-unpredictable="true"':''}>
+             <td class="tw-ct-eval-title">${titleCell}</td>
+             <td class="tw-ct-eval-num">${esc(p.redAtLabel)}</td>
+             <td class="tw-ct-eval-num">${esc(p.warnedAtLabel)}</td>
+             <td class="tw-ct-eval-num tw-ct-eval-lead" data-tone="${leadTone}">${esc(p.leadLabel)}</td>
+            </tr>
+            ${reasonRow}
+           `;
+          }).join('')}
+         </tbody>
+        </table>
+       </div>`
+      :'<div class="tw-ct-dempty">Проблем смены для проверки нет.</div>'}
+    </div>`
+   :'';
+
+  dispBody.innerHTML=`
+   <div class="tw-ct-disp">
+    <div class="tw-ct-disp-bar">
+     <span class="tw-ct-disp-mode" data-mode="${dispatcher.modeTone}">${esc(dispatcher.modeLabel)}</span>
+     ${dispatcher.rules.length?`<button type="button" class="tw-ct-rules-btn" data-disp-rules-toggle aria-expanded="${String(dispRulesExpanded)}" aria-controls="tw-ct-disp-rules">Правила (${dispatcher.rules.length})</button>`:''}
+    </div>
+    ${rulesSection}
+    <div class="tw-ct-dsub" data-disp-sub="alerts">
+     <div class="tw-ct-dsub-head"><span>Прогнозы</span><span class="tw-ct-dsub-cnt">${dispatcher.alerts.length}</span></div>
+     ${alertsHtml}
+    </div>
+    <div class="tw-ct-dsub" data-disp-sub="recommendations">
+     <div class="tw-ct-dsub-head"><span>Рекомендации</span><span class="tw-ct-dsub-cnt">${dispatcher.recommendations.length}</span></div>
+     ${recsHtml}
+    </div>
+    ${assignmentsBlock}
+    ${evaluationBlock}
+   </div>
+  `;
+ }
+
  function renderNow(){
   const snapshot=getSnapshot();
   const model=computeControlTowerModel(snapshot,copy);
@@ -338,6 +598,7 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
   for(const sec of dataSections)sec.hidden=false;
 
   renderKpis(model.kpis);
+  renderDispatcher(model.dispatcher,model.hasDispatcher,model.copyCode);
   renderAlerts(model.alerts,model.copyCode);
   renderFleet(model.fleet,model.hasRobots,model.secondCopyCode,model.fleetSummaryText);
  }
@@ -371,8 +632,10 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
   if(copy===next)return;
   copy=next;
   focusedAlertId=null;
+  focusedDispAlertId=null;
   selectedRobotId=null;
   lastKpiDetailKey='';
+  lastDispatcherKey='';
   lastAlertsKey='';
   lastFleetKey='';
   onHoverZone?.(null,variantForCopy());
@@ -471,6 +734,57 @@ export function createControlTower(options:ControlTowerOptions):ControlTowerHand
   }
   const robot=currentFleet.find(r=>r.id===id);
   if(robot?.position)onFocusPoint?.(robot.position,variantForCopy());
+ });
+
+ dispBody.addEventListener('click',e=>{
+  const target=e.target as HTMLElement;
+  const jumpA=target.closest<HTMLButtonElement>('[data-ct-jump-a]');
+  if(jumpA){setCopy('A');return;}
+
+  const rulesToggle=target.closest<HTMLButtonElement>('[data-disp-rules-toggle]');
+  if(rulesToggle){
+   dispRulesExpanded=!dispRulesExpanded;
+   rulesToggle.setAttribute('aria-expanded',String(dispRulesExpanded));
+   const rulesEl=document.getElementById('tw-ct-disp-rules');
+   if(rulesEl)rulesEl.hidden=!dispRulesExpanded;
+   return;
+  }
+
+  const whyBtn=target.closest<HTMLButtonElement>('[data-why-key]');
+  if(whyBtn){
+   const whyKey=whyBtn.dataset.whyKey;
+   if(!whyKey)return;
+   const nextOpen=!expandedWhyKeys.has(whyKey);
+   if(nextOpen)expandedWhyKeys.add(whyKey);
+   else expandedWhyKeys.delete(whyKey);
+   whyBtn.setAttribute('aria-expanded',String(nextOpen));
+   const ctrlId=whyBtn.getAttribute('aria-controls');
+   const bodyEl=ctrlId?document.getElementById(ctrlId):null;
+   if(bodyEl)bodyEl.hidden=!nextOpen;
+   return;
+  }
+
+  const focusBtn=target.closest<HTMLButtonElement>('[data-disp-focus-zone]');
+  if(focusBtn){
+   const zoneId=focusBtn.dataset.dispFocusZone;
+   if(!zoneId)return;
+   const alertId=focusBtn.dataset.dispAlertId??null;
+   if(alertId!==null){
+    focusedDispAlertId=alertId;
+    for(const b of dispBody.querySelectorAll<HTMLButtonElement>('[data-disp-alert-id]')){
+     b.setAttribute('aria-pressed',String(b.dataset.dispAlertId===focusedDispAlertId));
+    }
+   }
+   onFocusZone(zoneId,variantForCopy());
+  }
+ });
+
+ dispBody.addEventListener('pointerover',e=>{
+  const btn=(e.target as HTMLElement).closest<HTMLElement>('[data-disp-focus-zone]');
+  if(btn?.dataset.dispFocusZone)onHoverZone?.(btn.dataset.dispFocusZone,variantForCopy());
+ });
+ dispBody.addEventListener('pointerleave',()=>{
+  onHoverZone?.(null,variantForCopy());
  });
 
  return {

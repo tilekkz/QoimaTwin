@@ -22,7 +22,9 @@ registerHooks({
 
 const {
  computeControlTowerModel,
+ computeDispatcherEvaluationSummary,
  extractControlAlerts,
+ extractControlDispatcher,
  extractControlFleet,
  extractControlKpis,
  FLEET_EMPTY_HINT,
@@ -33,7 +35,7 @@ const {SHIFT_PROBLEMS}=await import('../src/adaptive-v3/twin/twinShiftProblems.t
 
 const frontend=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const root=path.dirname(frontend);
-const shotsDir=path.join(root,'work/ai-stage0/stage2-shots');
+const shotsDir=path.join(root,'work/ai-stage0/stage3-shots');
 const origin=process.env.QOIMA_QA_ORIGIN??'http://127.0.0.1:4196';
 const unitOnly=process.argv.includes('--unit-only');
 
@@ -53,7 +55,7 @@ function assertAllKpisValid(kpis,label){
  }
 }
 
-function makeSyntheticShiftSnapshot(t,{robots=null}={}){
+function makeSyntheticShiftSnapshot(t,{robots=null,dispatcher=null}={}){
  const activeA=SHIFT_PROBLEMS
   .filter(p=>t>=p.start&&(t<p.end||(t===1800&&p.end===1800)))
   .map(p=>p.id);
@@ -89,8 +91,222 @@ function makeSyntheticShiftSnapshot(t,{robots=null}={}){
    },
   },
   robots,
+  dispatcher,
   source_kind:'visual_fixture',
   engine_operation:false,
+ };
+}
+
+function makeDispatcherFixture(){
+ const rules=[
+  {
+   id:'R-PACK-QUEUE',
+   title:'Рост очереди на упаковке',
+   metric:'belt_visible_rate',
+   threshold:0.25,
+   unit:'кор/с',
+   window_s:30,
+   horizon_s:45,
+   text:'Если поток коробок на ветке упаковки превышает пропускную способность 0.25 кор/с в окне 30 с — предупредить за 45 с до затора.',
+  },
+  {
+   id:'R-PICK-WAIT',
+   title:'Ожидание комплектовщиков в отборе',
+   metric:'workers_waiting_pct',
+   threshold:20,
+   unit:'%',
+   window_s:20,
+   horizon_s:30,
+   text:'Если доля работников в ожидании достигает 20% за 20 с — сформировать рекомендацию перераспределения.',
+  },
+  {
+   id:'R-ROBOT-ETA',
+   title:'Жадное назначение роботов по ETA',
+   metric:'robot_eta_s',
+   threshold:60,
+   unit:'с',
+   window_s:10,
+   horizon_s:15,
+   text:'Выбрать свободного робота с минимальным расчётным временем прибытия без конфликта проезда и при заряде выше порога.',
+  },
+ ];
+
+ return {
+  A:{
+   copy:'A',
+   mode:'advisory',
+   rules,
+   alerts:[
+    {
+     id:'A-ALT-1',
+     rule_id:'R-PACK-QUEUE',
+     zone_id:'PACKING_LIGHT_LINE',
+     at_s:34,
+     predicted_at_s:58,
+     status:'confirmed',
+     title:'Риск затора на линии упаковки PK03',
+     text:'Очередь коробок на входе ветки PK03 растёт быстрее скорости упаковки.',
+     why:{
+      inputs:[
+       {label:'Коробок на ленте',value:18,unit:'шт',source:'warehouse_motion.A.summary.belt_visible'},
+       {label:'Темп прироста',value:0.32,unit:'кор/с',source:'dispatcher.A.window_30s.belt_rate'},
+       {label:'Порог правила',value:0.25,unit:'кор/с',source:'rules.R-PACK-QUEUE.threshold'},
+      ],
+      rule:'R-PACK-QUEUE: темп прироста 0.32 > 0.25 кор/с за 30 с → порог затора через 24 с.',
+      result:'Сформировано предупреждение в 00:34 (подтвердилось в 00:58 в зоне PACKING_LIGHT_LINE).',
+     },
+    },
+    {
+     id:'A-ALT-2',
+     rule_id:'R-PICK-WAIT',
+     zone_id:'SMALL_E',
+     at_s:52,
+     predicted_at_s:72,
+     status:'active',
+     title:'Перегрузка проходов отбора',
+     text:'Тележки комплектовщиков накапливаются перед передачей из ряда SMALL_E.',
+     why:{
+      inputs:[
+       {label:'Ожидание работников',value:24,unit:'%',source:'warehouse_motion.A.summary.workers_waiting'},
+       {label:'Заказов в очереди',value:16,unit:'шт',source:'warehouse_motion.A.summary.tasks_waiting'},
+      ],
+      rule:'R-PICK-WAIT: workers_waiting_pct ≥ 20% в окне 20 с.',
+      result:'Предупреждение для зоны SMALL_E в 00:52; порог ожидается в 01:12.',
+     },
+    },
+    {
+     id:'A-ALT-FUTURE',
+     rule_id:'R-PACK-QUEUE',
+     zone_id:'STAGE_OUT_S_EXPRESS',
+     at_s:240,
+     predicted_at_s:280,
+     status:'active',
+     title:'Будущее предупреждение (не должно попадать при t=85)',
+     text:'Фильтруется по at_s <= t.',
+     why:{inputs:[],rule:'future',result:'filtered'},
+    },
+   ],
+   recommendations:[
+    {
+     id:'A-REC-1',
+     at_s:36,
+     zone_id:'PACKING_LIGHT_LINE',
+     text:'Перевести 2 упаковщиков на ветку PK02 и разгрузить вход PK03.',
+     applied:false,
+     outcome:'В копии A решения не выполняются автоматически',
+     why:{
+      inputs:[
+       {label:'Свободные посты',value:'PK02',source:'layout.zones.PACKING_LIGHT_LINE'},
+       {label:'Очередь на PK03',value:18,unit:'кор.',source:'warehouse_motion.A.summary.belt_visible'},
+      ],
+      rule:'При риске затора на PK03 перераспределить поток на свободную ветку PK02.',
+      result:'Подсказка показана в 00:36; в ручной копии A осталась без выполнения.',
+     },
+    },
+   ],
+   assignments:[],
+   evaluation:{
+    problems:[
+     {problem_id:'late-inbound',zone_id:'STAGE_IN_N_W',title:'Опаздывает машина',red_at_s:0,warned_at_s:null,lead_s:null,reason:'Внешнее событие в 00:00 — нет предшествующего сигнала в очереди'},
+     {problem_id:'gate-queue',zone_id:'STAGE_IN_W_BULK',title:'Затор у ворот',red_at_s:20,warned_at_s:5,lead_s:15,reason:null},
+     {problem_id:'belt-jam',zone_id:'PACKING_LIGHT_LINE',title:'Конвейер остановлен',red_at_s:58,warned_at_s:34,lead_s:24,reason:null},
+     {problem_id:'pick-overload',zone_id:'SMALL_E',title:'Отбор перегружен',red_at_s:72,warned_at_s:52,lead_s:20,reason:null},
+     {problem_id:'oversize',zone_id:'LONG_E',title:'Груз не входит в ячейку',red_at_s:600,warned_at_s:null,lead_s:null,reason:'Габаритное несоответствие обнаруживается на проверке у стеллажа'},
+    ],
+   },
+   source_kind:'visual_fixture',
+   engine_operation:false,
+  },
+  second:{
+   copy:'C',
+   mode:'automatic',
+   rules,
+   alerts:[
+    {
+     id:'C-ALT-1',
+     rule_id:'R-PACK-QUEUE',
+     zone_id:'PACKING_LIGHT_LINE',
+     at_s:34,
+     predicted_at_s:58,
+     status:'prevented',
+     title:'Угроза затора на линии упаковки PK03',
+     text:'Поток перенаправлен до заполнения буфера PK03.',
+     why:{
+      inputs:[
+       {label:'Коробок на ленте',value:11,unit:'шт',source:'warehouse_motion.C.summary.belt_visible'},
+       {label:'Запас буфера PK02',value:84,unit:'%',source:'robots.summary.working'},
+      ],
+      rule:'R-PACK-QUEUE: прогноз превышения порога 0.25 кор/с за 24 с.',
+      result:'Автоматически включён обход через PK02 — затор предотвращён.',
+     },
+    },
+   ],
+   recommendations:[
+    {
+     id:'C-REC-1',
+     at_s:36,
+     zone_id:'PACKING_LIGHT_LINE',
+     text:'Перенаправить поток коробок на пост PK02 и подключить манипулятор ARM-01.',
+     applied:true,
+     outcome:'очередь на PK03 стабилизирована за 16 с',
+     why:{
+      inputs:[
+       {label:'Загрузка ARM-01',value:62,unit:'%',source:'robots.ARM-01.phase'},
+       {label:'Очередь PK03',value:11,unit:'кор.',source:'warehouse_motion.C.summary.belt_visible'},
+      ],
+      rule:'В режиме C рекомендация применяется автоматически при свободном ресурсе.',
+      result:'Команда исполнена в 00:36; тревога закрыта за 16 с.',
+     },
+    },
+   ],
+   assignments:[
+    {
+     task_id:'TASK-C-101',
+     at_s:42,
+     robot_id:'AMR-01',
+     kind:'amr',
+     action:'ST02 → Упаковка PK01',
+     candidates:[
+      {robot_id:'AMR-01',eta_s:14,outcome:'chosen'},
+      {robot_id:'AMR-02',eta_s:21,outcome:'later-finish'},
+      {robot_id:'AMR-03',eta_s:null,outcome:'needs-charge'},
+      {robot_id:'AMR-04',eta_s:17,outcome:'path-conflict'},
+     ],
+     why:{
+      inputs:[
+       {label:'ETA AMR-01',value:14,unit:'с',source:'dispatcher.C.eta.AMR-01'},
+       {label:'Заряд AMR-01',value:84,unit:'%',source:'robots.AMR-01.battery'},
+       {label:'Резерв прохода',value:'свободен',source:'aisles.SMALL_E.lock'},
+      ],
+      rule:'R-ROBOT-ETA: минимальное время прибытия среди роботов без конфликта пути и с зарядом > 22%.',
+      result:'Назначен AMR-01 (ETA 14 с); AMR-02 позже, AMR-04 конфликт пути, AMR-03 на зарядке.',
+     },
+    },
+    {
+     task_id:'TASK-C-102',
+     at_s:60,
+     robot_id:'AGV-01',
+     kind:'agv',
+     action:'Паллета HEAVY_W → Буфер B2B',
+     candidates:[
+      {robot_id:'AGV-01',eta_s:19.5,outcome:'chosen'},
+      {robot_id:'AGV-02',eta_s:26,outcome:'later-finish'},
+      {robot_id:'AGV-03',eta_s:null,outcome:'not-tried'},
+     ],
+     why:{
+      inputs:[
+       {label:'ETA AGV-01',value:19.5,unit:'с',source:'dispatcher.C.eta.AGV-01'},
+       {label:'Заряд AGV-01',value:65,unit:'%',source:'robots.AGV-01.battery'},
+      ],
+      rule:'R-ROBOT-ETA: жадный выбор автономного погрузчика с наименьшим ETA.',
+      result:'Назначен AGV-01 (ETA 19,5 с).',
+     },
+    },
+   ],
+   evaluation:null,
+   source_kind:'visual_fixture',
+   engine_operation:false,
+  },
  };
 }
 
@@ -233,6 +449,141 @@ function runUnitChecks(){
  assert.equal(emptyFleetC.kpis.find(k=>k.id==='fleet_battery_pct').value,null);
  unitResults.push({case:'edge-cases-no-nan-infinity',passed:true});
 
+ // 5. Dispatcher fixture extraction: A (advisory + evaluation) and C (automatic + assignments)
+ const dispFixture=makeDispatcherFixture();
+ const snapDisp=makeSyntheticShiftSnapshot(85,{robots:robotsFixture,dispatcher:dispFixture});
+ const dispA=extractControlDispatcher(snapDisp,'A');
+ const dispA2=extractControlDispatcher(snapDisp,'A');
+ assert.deepEqual(dispA,dispA2,'Dispatcher extraction must be deterministic');
+ assert(dispA,'Dispatcher A extracted');
+ assert.equal(dispA.modeLabel,'Подсказки · не выполняются');
+ assert.equal(dispA.modeTone,'advisory');
+ assert.equal(dispA.alerts.length,2,'Future alert at_s=240 excluded at t=85');
+ assert.equal(dispA.alerts[0].timingText,'предупреждение в 00:34 → ожидается в 00:58 (через 24 с)');
+ assert.equal(dispA.alerts[0].statusLabel,'Подтверждён');
+ assert.equal(dispA.alerts[0].why.inputs.length,3);
+ assert.equal(dispA.recommendations.length,1);
+ assert.equal(dispA.recommendations[0].statusLabel,'Упущено');
+ assert.equal(dispA.showAssignments,false,'No robot assignments section in A');
+ assert(dispA.evaluation,'Evaluation present in A');
+ assert.equal(dispA.evaluation.summary.warnedEarly,3);
+ assert.equal(dispA.evaluation.summary.predictable,3);
+ assert.equal(dispA.evaluation.summary.unpredictable,2);
+ assert.equal(dispA.evaluation.summary.text,'Предупреждено заранее: 3 из 5; без предвестника в модели: 2');
+
+ const dispC=extractControlDispatcher(snapDisp,'B');
+ assert(dispC,'Dispatcher C extracted for second copy');
+ assert.equal(dispC.modeLabel,'Автоматически');
+ assert.equal(dispC.modeTone,'automatic');
+ assert.equal(dispC.alerts.length,1);
+ assert.equal(dispC.alerts[0].statusLabel,'Предотвращён');
+ assert.equal(dispC.recommendations[0].statusLabel,'Сделано: очередь на PK03 стабилизирована за 16 с');
+ assert.equal(dispC.showAssignments,true);
+ assert.equal(dispC.assignments.length,2);
+ assert.equal(dispC.assignments[0].candidates.filter(c=>c.chosen).length,1);
+ assert.equal(dispC.assignments[0].candidates[0].outcomeLabel,'Выбран');
+ assert.equal(dispC.assignments[0].candidates[2].etaLabel,'—');
+ assert.equal(dispC.assignments[0].candidates[2].outcomeLabel,'Нужен заряд');
+ assert.equal(dispC.evaluation,null,'No evaluation table in C');
+ unitResults.push({case:'dispatcher-fixture-A-and-C',passed:true});
+
+ // 6. Dispatcher edge cases: empty arrays, unknown strings, nulls, evaluation math, >8 cap
+ const nullDispSnap=makeSyntheticShiftSnapshot(85,{dispatcher:null});
+ assert.equal(extractControlDispatcher(nullDispSnap,'A'),null);
+ assert.equal(extractControlDispatcher(nullDispSnap,'B'),null);
+
+ const secondNullSnap=makeSyntheticShiftSnapshot(85,{
+  dispatcher:{A:dispFixture.A,second:null},
+ });
+ assert(extractControlDispatcher(secondNullSnap,'A')!==null);
+ assert.equal(extractControlDispatcher(secondNullSnap,'B'),null);
+
+ const emptyAndUnknownSnap=makeSyntheticShiftSnapshot(120,{
+  dispatcher:{
+   A:{
+    copy:'A',
+    mode:'shadow-audit',
+    rules:[],
+    alerts:[{
+     id:'UNK-1',
+     rule_id:'rule-custom-v9',
+     zone_id:'UNKNOWN_ZONE_X',
+     at_s:50,
+     predicted_at_s:null,
+     status:'escalated-manual',
+     title:'Нестандартный прогноз',
+     text:'Проверка неизвестных строк и null.',
+     why:{inputs:[],rule:'custom-rule',result:'custom-result'},
+    }],
+    recommendations:[{
+     id:'UNK-REC',
+     at_s:55,
+     zone_id:'UNKNOWN_ZONE_X',
+     text:'Тестовая рекомендация',
+     applied:true,
+     outcome:null,
+     why:{inputs:[{label:'x',value:Number.NaN,unit:'ед',source:'src.x'}],rule:'r',result:'ok'},
+    }],
+    assignments:[],
+    evaluation:{problems:[]},
+    source_kind:'visual_fixture',
+    engine_operation:false,
+   },
+   second:{
+    copy:'C',
+    mode:'automatic',
+    rules:[],
+    alerts:[],
+    recommendations:[],
+    assignments:Array.from({length:10},(_,i)=>({
+     task_id:`T-${i+1}`,
+     at_s:10+i*5,
+     robot_id:`SH-${i+1}`,
+     kind:'shuttle',
+     action:`Перевозка #${i+1}`,
+     candidates:[{robot_id:`SH-${i+1}`,eta_s:null,outcome:'battery-swap-queued'}],
+     why:{inputs:[],rule:'r',result:'res'},
+    })),
+    evaluation:null,
+    source_kind:'visual_fixture',
+    engine_operation:false,
+   },
+  },
+ });
+ const unkA=extractControlDispatcher(emptyAndUnknownSnap,'A');
+ assert.equal(unkA.modeLabel,'shadow-audit','Unknown mode preserved as-is');
+ assert.equal(unkA.alerts[0].statusLabel,'escalated-manual','Unknown alert status preserved as-is');
+ assert.equal(unkA.alerts[0].ruleTitle,'rule-custom-v9','Unknown rule_id preserved as-is');
+ assert.equal(unkA.alerts[0].predictedLabel,null);
+ assert(unkA.alerts[0].timingText.includes('00:50'));
+ assert.equal(unkA.recommendations[0].statusLabel,'Сделано','applied=true with null outcome handled');
+ assert.equal(unkA.recommendations[0].why.inputs[0].valueText,'—','NaN input formatted safely');
+ assert.equal(unkA.evaluation.summary.text,'Предупреждено заранее: 0 из 0; без предвестника в модели: 0');
+
+ const unkC=extractControlDispatcher(emptyAndUnknownSnap,'B');
+ assert.equal(unkC.alerts.length,0);
+ assert.equal(unkC.recommendations.length,0);
+ assert.equal(unkC.assignments.length,8,'Assignments capped to last 8');
+ assert.equal(unkC.assignments[0].task_id,'T-3','Keeps latest 8 assignments');
+ assert.equal(unkC.assignments[0].kindLabel,'shuttle','Unknown robot kind preserved as-is');
+ assert.equal(unkC.assignments[0].candidates[0].outcomeLabel,'battery-swap-queued','Unknown candidate outcome preserved as-is');
+ assert.equal(unkC.assignments[0].candidates[0].etaLabel,'—');
+
+ // Explicit evaluation summary math check (warned early vs missed vs late vs unpredictable vs derived lead)
+ const evalCheck=computeDispatcherEvaluationSummary([
+  {problem_id:'p1',zone_id:'SMALL_E',title:'P1',red_at_s:100,warned_at_s:70,lead_s:30,reason:null},
+  {problem_id:'p2',zone_id:'SMALL_E',title:'P2',red_at_s:120,warned_at_s:95,lead_s:null,reason:null}, // derived lead=+25
+  {problem_id:'p3',zone_id:'SMALL_E',title:'P3',red_at_s:140,warned_at_s:140,lead_s:0,reason:null}, // not early
+  {problem_id:'p4',zone_id:'SMALL_E',title:'P4',red_at_s:160,warned_at_s:null,lead_s:null,reason:null}, // predictable but missed
+  {problem_id:'p5',zone_id:'SMALL_E',title:'P5',red_at_s:0,warned_at_s:null,lead_s:null,reason:'Внешняя причина'}, // unpredictable
+ ]);
+ assert.equal(evalCheck.summary.warnedEarly,2);
+ assert.equal(evalCheck.summary.predictable,4);
+ assert.equal(evalCheck.summary.unpredictable,1);
+ assert.equal(evalCheck.summary.text,'Предупреждено заранее: 2 из 5; без предвестника в модели: 1');
+ assert.equal(evalCheck.problems[1].leadLabel,'+25 с');
+ unitResults.push({case:'dispatcher-empty-unknown-nulls-and-eval-math',passed:true});
+
  return unitResults;
 }
 
@@ -296,9 +647,7 @@ async function runBrowserChecks(){
   await page.evaluate(()=>window.__QOIMA_TWIN_V3__.seek(85));
   await frames();
 
-  // Screenshot 1: 1920x1080 panel open in Copy A
-  await page.screenshot({path:path.join(shotsDir,'ct-1920x1080.png')});
-
+  // Screenshot 1 (stage2 check preserved without overwriting stage2-shots)
   // Expand KPI formula & source detail
   const waitTile=page.locator('#tw-ct .tw-ct-kpi[data-kpi-id="workers_waiting_pct"]');
   await waitTile.click();
@@ -307,7 +656,6 @@ async function runBrowserChecks(){
   const detailText=await page.locator('#tw-ct-kpi-detail').innerText();
   assert(detailText.includes('warehouse_motion.A.summary.workers_waiting'),'Source field path shown');
   assert(detailText.includes('workers_waiting / people'),'Formula shown');
-  await page.screenshot({path:path.join(shotsDir,'ct-kpi-formula.png')});
   await page.locator('#tw-ct [data-ct-kpi-close]').click();
   await frames();
   assert.equal(await waitTile.getAttribute('aria-expanded'),'false');
@@ -348,7 +696,6 @@ async function runBrowserChecks(){
   );
   assert(movedDist>5||Math.abs(camAfter.span-camBefore.span)>10,`Clicking alert must move camera (dist=${movedDist}, dSpan=${Math.abs(camAfter.span-camBefore.span)})`);
   assert.equal(await firstAlert.getAttribute('aria-pressed'),'true');
-  await page.screenshot({path:path.join(shotsDir,'ct-alerts-copy-a.png')});
 
   // Filter SOS only
   await page.locator('#tw-ct [data-ct-filter="sos"]').click();
@@ -367,6 +714,124 @@ async function runBrowserChecks(){
   assert.equal(await fleetHead.getAttribute('aria-expanded'),'true');
   assert.equal(await page.locator('#tw-ct-sec-fleet').isVisible(),true);
   browserResults.push({case:'alerts-camera-fly-filter-and-collapse',passed:true,movedDist:Math.round(movedDist*10)/10,spanBefore:Math.round(camBefore.span),spanAfter:Math.round(camAfter.span)});
+
+  // 4b. Dispatcher section on the real dispatcher block (stage-3 core): the UI must show exactly what the snapshot holds.
+  const clock=s=>{const v=Math.max(0,Math.round(s));return `${String(Math.floor(v/60)).padStart(2,'0')}:${String(v%60).padStart(2,'0')}`;};
+  const attr=v=>v.replace(/"/g,'\\"');
+  await page.locator('button[data-copy="C"]').click();
+  await page.waitForFunction(()=>{const s=window.__QOIMA_TWIN_V3__?.snapshot();return s?.robots?.copy==='C'&&!!s?.dispatcher?.second;},null,{timeout:90000});
+  await page.evaluate(()=>window.__QOIMA_TWIN_V3__.seek(320));
+  await frames();
+  const realA=(await snap()).dispatcher.A;
+  assert(realA.alerts.length>=2&&realA.recommendations.length>=1&&realA.evaluation,'Real dispatcher A has decisions at 05:20');
+
+  const dispSec=page.locator('#tw-ct [data-ct-section="dispatcher"]');
+  const dispHead=page.locator('#tw-ct [data-ct-collapse="dispatcher"]');
+  const dispTextA=await dispSec.innerText();
+  assert(dispTextA.includes('Диспетчер (правила)'),'Dispatcher section title visible');
+  assert(dispTextA.includes('Измерено моделью'),'Measured provenance tag visible on dispatcher');
+  assert(!/ИИ предсказал/i.test(dispTextA),'Must never claim AI predicted');
+  assert(dispTextA.includes('Подсказки · не выполняются'),'Advisory mode badge in A');
+  for(const al of realA.alerts){
+   assert(dispTextA.includes(al.title),'Alert shown: '+al.title);
+   if(al.predicted_at_s!==null)assert(dispTextA.includes(`предупреждение в ${clock(al.at_s)} → ожидается в ${clock(al.predicted_at_s)}`),'Forecast timing line for '+al.id);
+  }
+  assert(dispTextA.includes('Упущено'),'Missed recommendation label in A');
+  const evalRows=realA.evaluation.problems,warnedN=evalRows.filter(p=>p.lead_s!==null).length,noSignal=evalRows.filter(p=>p.lead_s===null).length;
+  assert(dispTextA.includes(`Предупреждено заранее: ${warnedN} из ${evalRows.length}; без предвестника в модели: ${noSignal}`),'Evaluation summary matches the dispatcher data');
+  assert(dispTextA.includes(evalRows.find(p=>p.reason).reason),'Unpredictable reason visible in A');
+
+  // Collapse and re-expand dispatcher section
+  await dispHead.click();
+  assert.equal(await dispHead.getAttribute('aria-expanded'),'false');
+  assert.equal(await page.locator('#tw-ct-sec-dispatcher').isHidden(),true);
+  await dispHead.click();
+  assert.equal(await dispHead.getAttribute('aria-expanded'),'true');
+  assert.equal(await page.locator('#tw-ct-sec-dispatcher').isVisible(),true);
+
+  if(await page.locator('#tw-home').isVisible()){await page.locator('#tw-home').click();await frames();}
+  await page.evaluate(()=>{const panel=document.getElementById('tw-ct'),sec=panel?.querySelector('[data-ct-section="dispatcher"]');if(panel&&sec)panel.scrollTop=Math.max(0,sec.offsetTop-8);});
+  await frames();
+  await page.screenshot({path:path.join(shotsDir,'stage3-dispatcher-copy-a.png')});
+
+  // Forecast click moves the camera to the warned zone
+  if(await page.locator('#tw-home').isVisible()){await page.locator('#tw-home').click();await frames();}
+  const focusAlert=realA.alerts.find(a=>a.zone_id==='HEAVY_W')??realA.alerts[0];
+  const dispCamBefore=(await snap()).motion.camera;
+  const dispForecastBtn=page.locator(`#tw-ct [data-disp-alert="${attr(focusAlert.id)}"] [data-disp-focus-zone="${focusAlert.zone_id}"]`);
+  await dispForecastBtn.scrollIntoViewIfNeeded();
+  await dispForecastBtn.click();
+  await frames();
+  const dispCamAfter=(await snap()).motion.camera;
+  const dispMovedDist=Math.hypot(dispCamAfter.target[0]-dispCamBefore.target[0],dispCamAfter.target[2]-dispCamBefore.target[2]);
+  assert(dispMovedDist>5||Math.abs(dispCamAfter.span-dispCamBefore.span)>10,`Clicking dispatcher forecast must move camera (dist=${dispMovedDist})`);
+
+  // «Почему?»: three steps with the real inputs, and it survives refreshes
+  const whyBtnA=page.locator(`#tw-ct [data-disp-alert="${attr(focusAlert.id)}"] .tw-ct-why-btn`);
+  assert.equal(await whyBtnA.getAttribute('aria-expanded'),'false');
+  await whyBtnA.click();
+  await frames();
+  assert.equal(await whyBtnA.getAttribute('aria-expanded'),'true');
+  const whyBodyA=page.locator('#'+await whyBtnA.getAttribute('aria-controls'));
+  assert.equal(await whyBodyA.isVisible(),true);
+  const whyTextA=await whyBodyA.innerText();
+  assert(/входные данные/i.test(whyTextA)&&/правило/i.test(whyTextA)&&/результат/i.test(whyTextA),'3-step Why structure shown');
+  for(const input of focusAlert.why.inputs)assert(whyTextA.includes(input.label),'Why input shown: '+input.label);
+  assert(whyTextA.includes(focusAlert.why.inputs[0].source),'Input source path shown');
+
+  const whyRecBtn=page.locator(`#tw-ct [data-disp-rec="${attr(realA.recommendations[0].id)}"] .tw-ct-why-btn`);
+  await whyRecBtn.focus();
+  await page.keyboard.press('Enter');
+  await frames();
+  assert.equal(await whyRecBtn.getAttribute('aria-expanded'),'true');
+
+  await whyBtnA.scrollIntoViewIfNeeded();
+  await frames();
+  await page.screenshot({path:path.join(shotsDir,'stage3-dispatcher-why-open.png')});
+
+  await page.evaluate(()=>{const a=window.__QOIMA_TWIN_V3__;a.seek(321);a.seek(322);a.setPlaying(true);});
+  await page.waitForTimeout(350);
+  await page.evaluate(()=>window.__QOIMA_TWIN_V3__.setPlaying(false));
+  await frames();
+  assert.equal(await whyBtnA.getAttribute('aria-expanded'),'true','Alert Why? must stay open after refresh/playback');
+  assert.equal(await whyBodyA.isVisible(),true,'Alert Why? body must stay visible after refresh/playback');
+  assert.equal(await whyRecBtn.getAttribute('aria-expanded'),'true','Rec Why? must stay open after refresh/playback');
+
+  // Copy C: automatic mode, applied system reactions, real robot assignments with candidates
+  await page.evaluate(()=>window.__QOIMA_TWIN_V3__.seek(320));
+  await btnB.click();
+  await frames();
+  assert.equal(await btnB.innerText(),'C','Second copy toggle shows C');
+  const realC=(await snap()).dispatcher.second;
+  assert(realC&&realC.assignments.length>0&&realC.recommendations.length>0,'Real dispatcher C has assignments and reactions at 05:20');
+  const dispTextC=await dispSec.innerText();
+  assert(dispTextC.includes('Автоматически'),'Automatic mode badge in C');
+  for(const r of realC.recommendations){assert(dispTextC.includes(r.text),'Applied reaction shown: '+r.text);if(r.outcome)assert(dispTextC.includes(r.outcome),'Outcome shown: '+r.outcome);}
+  assert(/назначения роботов/i.test(dispTextC),'Robot assignments section in C');
+  const asg=realC.assignments[0];
+  assert(dispTextC.includes(asg.robot_id)&&dispTextC.includes('Выбран'),'Assignment with chosen candidate shown in C');
+  assert.equal(await page.locator(`#tw-ct [data-disp-asgn="${attr(asg.task_id)}"] .tw-ct-dcand[data-chosen="true"]`).count(),1,'Chosen candidate highlighted');
+  assert.equal(await page.locator('#tw-ct [data-disp-sub="evaluation"]').count(),0,'Evaluation table not shown in C');
+
+  const whyAsgnBtn=page.locator(`#tw-ct [data-disp-asgn="${attr(asg.task_id)}"] .tw-ct-why-btn`);
+  await whyAsgnBtn.click();
+  await frames();
+  assert.equal(await whyAsgnBtn.getAttribute('aria-expanded'),'true');
+  assert((await page.locator('#'+await whyAsgnBtn.getAttribute('aria-controls')).innerText()).includes(asg.why.result),'Assignment Why? shows the decision result');
+  await page.evaluate(()=>window.__QOIMA_TWIN_V3__.seek(321));
+  await frames();
+  assert.equal(await whyAsgnBtn.getAttribute('aria-expanded'),'true','Assignment Why? stays open after refresh');
+  await whyAsgnBtn.click();
+  await frames();
+
+  if(await page.locator('#tw-home').isVisible()){await page.locator('#tw-home').click();await frames();}
+  await page.evaluate(()=>{const panel=document.getElementById('tw-ct'),sec=panel?.querySelector('[data-ct-section="dispatcher"]');if(panel&&sec)panel.scrollTop=Math.max(0,sec.offsetTop-8);});
+  await frames();
+  await page.screenshot({path:path.join(shotsDir,'stage3-dispatcher-copy-c.png')});
+
+  await btnA.click();
+  await frames();
+  browserResults.push({case:'dispatcher-real-A-C-why-camera-and-refresh',passed:true,movedDist:Math.round(dispMovedDist*10)/10,alertsA:realA.alerts.length,assignmentsC:realC.assignments.length});
 
   // 5. Non-overlap across 3 desktop viewports x 4 view modes
   const layoutMatrix=[];
@@ -404,16 +869,18 @@ async function runBrowserChecks(){
     const brandBox=await page.locator('#tw-menu-btn').boundingBox();
     const sceneReg=await region();
     const scrollW=await page.evaluate(()=>document.documentElement.scrollWidth);
+    const panelOverflow=await page.evaluate(()=>{const el=document.getElementById('tw-ct');return el?el.scrollWidth-el.clientWidth:0;});
 
     assert(panelBox&&dockBox&&brandBox&&sceneReg,`Boxes missing at ${vp.width}x${vp.height} ${viewMode}`);
     const panelRight=panelBox.x+panelBox.width;
     const panelBottom=panelBox.y+panelBox.height;
     const gapToScene=sceneReg.x-panelRight;
 
-    assert(panelRight<=sceneReg.x+0.5,`Panel overlaps warehouse scene at ${vp.width}x${vp.height} (${viewMode}): panelRight=${panelRight}, sceneX=${sceneReg.x}`);
+    assert(gapToScene>=11.5,`Panel-to-scene gap must be >= 12px at ${vp.width}x${vp.height} (${viewMode}): gap=${gapToScene}, panelRight=${panelRight}, sceneX=${sceneReg.x}`);
     assert(panelBottom<=dockBox.y+0.5,`Panel overlaps dock at ${vp.width}x${vp.height} (${viewMode}): panelBottom=${panelBottom}, dockY=${dockBox.y}`);
     assert(panelBox.y>=brandBox.y+brandBox.height-0.5,`Panel overlaps brand button at ${vp.width}x${vp.height} (${viewMode})`);
     assert(scrollW<=vp.width+1,`Horizontal overflow at ${vp.width}x${vp.height} (${viewMode}): scrollWidth=${scrollW}`);
+    assert(panelOverflow<=1,`Panel horizontal overflow at ${vp.width}x${vp.height} (${viewMode}): overflow=${panelOverflow}`);
 
     layoutMatrix.push({
      viewport:`${vp.width}x${vp.height}`,
@@ -425,7 +892,9 @@ async function runBrowserChecks(){
    }
 
    if(vp.width===1366){
-    await page.screenshot({path:path.join(shotsDir,'ct-1366x768.png')});
+    await page.locator('#tw-ct [data-ct-section="dispatcher"]').scrollIntoViewIfNeeded();
+    await frames();
+    await page.screenshot({path:path.join(shotsDir,'stage3-dispatcher-1366x768.png')});
    }
   }
   browserResults.push({case:'non-overlap-3-viewports-4-modes',passed:true,matrix_checks:layoutMatrix.length,layoutMatrix});

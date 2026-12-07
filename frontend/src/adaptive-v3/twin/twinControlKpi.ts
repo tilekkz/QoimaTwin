@@ -6,6 +6,101 @@ export type ControlTone='neutral'|'ok'|'warn'|'sos'|'robot'|'muted';
 export type ControlAlertLevel='sos'|'warn'|'ok';
 export type ControlPhaseTone='work'|'yield'|'charge'|'wait';
 export type ControlBatteryTone='normal'|'low'|'crit'|'unknown';
+export type DispatcherAlertStatusTone='warn'|'sos'|'ok'|'muted'|'neutral';
+export type DispatcherModeTone='advisory'|'automatic'|'neutral';
+
+export interface DispatcherWhyInput{
+ label:string;
+ value:number|string;
+ unit?:string;
+ source:string;
+}
+
+export interface DispatcherWhy{
+ inputs:readonly DispatcherWhyInput[];
+ rule:string;
+ result:string;
+}
+
+export interface DispatcherRule{
+ id:string;
+ title:string;
+ metric:string;
+ threshold:number;
+ unit:string;
+ window_s:number;
+ horizon_s:number;
+ text:string;
+}
+
+export interface DispatcherAlert{
+ id:string;
+ rule_id:string;
+ zone_id:string;
+ at_s:number;
+ predicted_at_s:number|null;
+ status:'active'|'confirmed'|'prevented'|'expired'|string;
+ title:string;
+ text:string;
+ why:DispatcherWhy;
+}
+
+export interface DispatcherRecommendation{
+ id:string;
+ at_s:number;
+ zone_id:string;
+ text:string;
+ applied:boolean;
+ outcome:string|null;
+ why:DispatcherWhy;
+}
+
+export interface DispatcherAssignmentCandidate{
+ robot_id:string;
+ eta_s:number|null;
+ outcome:'chosen'|'later-finish'|'path-conflict'|'needs-charge'|'not-tried'|string;
+}
+
+export interface DispatcherAssignment{
+ task_id:string;
+ at_s:number;
+ robot_id:string;
+ kind:'amr'|'agv'|string;
+ action:string;
+ candidates:readonly DispatcherAssignmentCandidate[];
+ why:DispatcherWhy;
+}
+
+export interface DispatcherEvaluationProblem{
+ problem_id:string;
+ zone_id:string;
+ title:string;
+ red_at_s:number;
+ warned_at_s:number|null;
+ lead_s:number|null;
+ reason:string|null;
+}
+
+export interface DispatcherEvaluation{
+ problems:readonly DispatcherEvaluationProblem[];
+}
+
+export interface DispatcherBlock{
+ copy:'A'|'C'|string;
+ mode:'advisory'|'automatic'|string;
+ rules:readonly DispatcherRule[];
+ alerts:readonly DispatcherAlert[];
+ recommendations:readonly DispatcherRecommendation[];
+ assignments:readonly DispatcherAssignment[];
+ evaluation:DispatcherEvaluation|null;
+ source_kind:'visual_fixture'|string;
+ engine_operation:boolean;
+}
+
+export interface DispatcherSnapshotPair{
+ A:DispatcherBlock;
+ second:DispatcherBlock|null;
+}
 
 export interface ShiftSummarySnapshot{
  people:number;
@@ -87,6 +182,7 @@ export interface ControlTowerSnapshot{
  }|null;
  warehouse_motion?:WarehouseMotionSnapshot|null;
  robots?:RobotsSnapshotBlock|null;
+ dispatcher?:DispatcherSnapshotPair|null;
  source_kind?:string;
  engine_operation?:boolean;
 }
@@ -133,6 +229,126 @@ export interface ControlFleetRow{
  position:[number,number,number]|null;
 }
 
+export interface ControlDispatcherWhyInput{
+ label:string;
+ valueText:string;
+ source:string;
+}
+
+export interface ControlDispatcherWhy{
+ inputs:ControlDispatcherWhyInput[];
+ rule:string;
+ result:string;
+}
+
+export interface ControlDispatcherRuleItem{
+ id:string;
+ title:string;
+ metric:string;
+ thresholdText:string;
+ window_s:number|null;
+ horizon_s:number|null;
+ text:string;
+}
+
+export interface ControlDispatcherAlertItem{
+ id:string;
+ rule_id:string;
+ ruleTitle:string;
+ zone_id:string;
+ zoneLabel:string;
+ at_s:number;
+ atLabel:string;
+ predicted_at_s:number|null;
+ predictedLabel:string|null;
+ lead_s:number|null;
+ timingText:string;
+ status:string;
+ statusLabel:string;
+ statusTone:DispatcherAlertStatusTone;
+ title:string;
+ text:string;
+ why:ControlDispatcherWhy;
+}
+
+export interface ControlDispatcherRecommendationItem{
+ id:string;
+ at_s:number;
+ timeLabel:string;
+ zone_id:string;
+ zoneLabel:string;
+ text:string;
+ applied:boolean;
+ outcome:string|null;
+ statusLabel:string;
+ why:ControlDispatcherWhy;
+}
+
+export interface ControlDispatcherCandidateItem{
+ robot_id:string;
+ eta_s:number|null;
+ etaLabel:string;
+ outcome:string;
+ outcomeLabel:string;
+ chosen:boolean;
+}
+
+export interface ControlDispatcherAssignmentItem{
+ id:string;
+ task_id:string;
+ at_s:number;
+ timeLabel:string;
+ robot_id:string;
+ kind:string;
+ kindLabel:string;
+ action:string;
+ candidates:ControlDispatcherCandidateItem[];
+ why:ControlDispatcherWhy;
+}
+
+export interface ControlDispatcherEvaluationRow{
+ problem_id:string;
+ zone_id:string;
+ zoneLabel:string;
+ title:string;
+ red_at_s:number|null;
+ redAtLabel:string;
+ warned_at_s:number|null;
+ warnedAtLabel:string;
+ lead_s:number|null;
+ leadLabel:string;
+ reason:string|null;
+ unpredictable:boolean;
+ warnedEarly:boolean;
+}
+
+export interface ControlDispatcherEvaluationSummary{
+ warnedEarly:number;
+ predictable:number;
+ unpredictable:number;
+ total:number;
+ text:string;
+}
+
+export interface ControlDispatcherEvaluationModel{
+ summary:ControlDispatcherEvaluationSummary;
+ problems:ControlDispatcherEvaluationRow[];
+}
+
+export interface ControlDispatcherModel{
+ copy:string;
+ mode:string;
+ modeLabel:string;
+ modeTone:DispatcherModeTone;
+ rules:ControlDispatcherRuleItem[];
+ alerts:ControlDispatcherAlertItem[];
+ recommendations:ControlDispatcherRecommendationItem[];
+ assignments:ControlDispatcherAssignmentItem[];
+ showAssignments:boolean;
+ evaluation:ControlDispatcherEvaluationModel|null;
+ countLabel:string;
+}
+
 export interface ControlTowerViewModel{
  state:'ready'|'loading'|'error'|'empty';
  stateMessage:string;
@@ -143,10 +359,12 @@ export interface ControlTowerViewModel{
  at_s:number|null;
  timeLabel:string;
  hasRobots:boolean;
+ hasDispatcher:boolean;
  kpis:ControlKpiItem[];
  alerts:ControlAlertItem[];
  fleet:ControlFleetRow[];
  fleetSummaryText:string;
+ dispatcher:ControlDispatcherModel|null;
 }
 
 export const FLEET_EMPTY_HINT='Роботы работают в режиме C · Автоматизация';
@@ -200,6 +418,26 @@ const ROBOT_EVENT_KIND_RU:Record<string,string>={
 };
 
 const SOS_EVENT_KINDS=new Set(['sos','jam','belt-jam','blocked','overload','collision','gate-queue','late-order']);
+
+const DISPATCHER_ALERT_STATUS_RU:Record<string,{label:string;tone:DispatcherAlertStatusTone}>={
+ active:{label:'Активен',tone:'warn'},
+ confirmed:{label:'Подтверждён',tone:'sos'},
+ prevented:{label:'Предотвращён',tone:'ok'},
+ expired:{label:'Истёк',tone:'muted'},
+};
+
+const DISPATCHER_CANDIDATE_OUTCOME_RU:Record<string,string>={
+ chosen:'Выбран',
+ 'later-finish':'Позже финиш',
+ 'path-conflict':'Конфликт пути',
+ 'needs-charge':'Нужен заряд',
+ 'not-tried':'Не проверялся',
+};
+
+const DISPATCHER_MODE_RU:Record<string,{label:string;tone:DispatcherModeTone}>={
+ advisory:{label:'Подсказки · не выполняются',tone:'advisory'},
+ automatic:{label:'Автоматически',tone:'automatic'},
+};
 
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
 
@@ -526,9 +764,258 @@ export function extractControlFleet(snapshot:ControlTowerSnapshot|null|undefined
  });
 }
 
+function fmtNum(v:number):string{
+ if(Math.abs(v-Math.round(v))<1e-6)return fmtInt(v);
+ return (Math.round(v*100)/100).toLocaleString('ru-RU',{maximumFractionDigits:2});
+}
+
+function normalizeWhy(raw:DispatcherWhy|null|undefined):ControlDispatcherWhy{
+ const rawInputs=Array.isArray(raw?.inputs)?raw.inputs:[];
+ const inputs:ControlDispatcherWhyInput[]=rawInputs.map(item=>{
+  const label=typeof item?.label==='string'&&item.label.trim()?item.label.trim():'—';
+  let valStr='—';
+  if(typeof item?.value==='number'){
+   valStr=Number.isFinite(item.value)?fmtNum(item.value):'—';
+  }else if(typeof item?.value==='string'&&item.value.trim()){
+   valStr=item.value.trim();
+  }
+  const unit=typeof item?.unit==='string'&&item.unit.trim()?item.unit.trim():'';
+  const valueText=valStr!=='—'&&unit?`${valStr} ${unit}`:valStr;
+  const source=typeof item?.source==='string'&&item.source.trim()?item.source.trim():'—';
+  return {label,valueText,source};
+ });
+ const rule=typeof raw?.rule==='string'&&raw.rule.trim()?raw.rule.trim():'Правило не указано';
+ const result=typeof raw?.result==='string'&&raw.result.trim()?raw.result.trim():'Результат не указан';
+ return {inputs,rule,result};
+}
+
+export function computeDispatcherEvaluationSummary(
+ problems:readonly DispatcherEvaluationProblem[]|null|undefined,
+):ControlDispatcherEvaluationModel{
+ const list=Array.isArray(problems)?problems:[];
+ let warnedEarly=0;
+ let unpredictable=0;
+ const rows:ControlDispatcherEvaluationRow[]=list.map((p,idx)=>{
+  const problemId=typeof p?.problem_id==='string'&&p.problem_id.trim()?p.problem_id.trim():`problem-${idx+1}`;
+  const zoneId=typeof p?.zone_id==='string'&&p.zone_id.trim()?p.zone_id.trim():'';
+  const title=typeof p?.title==='string'&&p.title.trim()?p.title.trim():problemId;
+  const redAt=finite(p?.red_at_s)?p.red_at_s:null;
+  const warnedAt=finite(p?.warned_at_s)?p.warned_at_s:null;
+  const lead=finite(p?.lead_s)
+   ?p.lead_s
+   :(redAt!==null&&warnedAt!==null?redAt-warnedAt:null);
+  const reason=typeof p?.reason==='string'&&p.reason.trim()?p.reason.trim():null;
+  const isUnpredictable=warnedAt===null&&reason!==null;
+  const isWarnedEarly=!isUnpredictable&&warnedAt!==null&&lead!==null&&lead>0;
+  if(isUnpredictable)unpredictable++;
+  if(isWarnedEarly)warnedEarly++;
+  const leadLabel=lead===null
+   ?'—'
+   :`${lead>0?'+':''}${Math.round(lead)} с`;
+  return {
+   problem_id:problemId,
+   zone_id:zoneId,
+   zoneLabel:zoneId?controlZoneLabel(zoneId):'—',
+   title,
+   red_at_s:redAt,
+   redAtLabel:redAt===null?'—':formatShiftClock(redAt),
+   warned_at_s:warnedAt,
+   warnedAtLabel:warnedAt===null?'—':formatShiftClock(warnedAt),
+   lead_s:lead,
+   leadLabel,
+   reason,
+   unpredictable:isUnpredictable,
+   warnedEarly:isWarnedEarly,
+  };
+ });
+ const total=rows.length;
+ const predictable=Math.max(0,total-unpredictable);
+ return {
+  summary:{
+   warnedEarly,
+   predictable,
+   unpredictable,
+   total,
+   // Out of all problems, so a partial result is never read as 100%.
+   text:`Предупреждено заранее: ${warnedEarly} из ${total}; без предвестника в модели: ${unpredictable}`,
+  },
+  problems:rows,
+ };
+}
+
+export function extractControlDispatcher(
+ snapshot:ControlTowerSnapshot|null|undefined,
+ copy:ControlCopy,
+):ControlDispatcherModel|null{
+ if(!snapshot||snapshot.phase!=='ready'||!snapshot.dispatcher)return null;
+ const block=copy==='A'?snapshot.dispatcher.A:snapshot.dispatcher.second;
+ if(!block||typeof block!=='object')return null;
+
+ const t=finite(snapshot.t)?snapshot.t:null;
+ const rawCopy=typeof block.copy==='string'&&block.copy.trim()?block.copy.trim():(copy==='A'?'A':'C');
+ const rawMode=typeof block.mode==='string'&&block.mode.trim()?block.mode.trim():'';
+ const modeMeta=DISPATCHER_MODE_RU[rawMode]??{label:rawMode||'—',tone:'neutral' as DispatcherModeTone};
+
+ const rawRules=Array.isArray(block.rules)?block.rules:[];
+ const rules:ControlDispatcherRuleItem[]=rawRules.map((r,idx)=>{
+  const id=typeof r?.id==='string'&&r.id.trim()?r.id.trim():`rule-${idx+1}`;
+  const title=typeof r?.title==='string'&&r.title.trim()?r.title.trim():id;
+  const metric=typeof r?.metric==='string'&&r.metric.trim()?r.metric.trim():'—';
+  const unit=typeof r?.unit==='string'&&r.unit.trim()?r.unit.trim():'';
+  const thresholdText=finite(r?.threshold)?`${fmtNum(r.threshold)}${unit?` ${unit}`:''}`:'—';
+  const window_s=finite(r?.window_s)?Math.max(0,Math.round(r.window_s)):null;
+  const horizon_s=finite(r?.horizon_s)?Math.max(0,Math.round(r.horizon_s)):null;
+  const text=typeof r?.text==='string'&&r.text.trim()?r.text.trim():'';
+  return {id,title,metric,thresholdText,window_s,horizon_s,text};
+ });
+ const ruleById=new Map(rules.map(r=>[r.id,r]));
+
+ const rawAlerts=Array.isArray(block.alerts)?block.alerts:[];
+ const alerts:ControlDispatcherAlertItem[]=[];
+ for(let i=0;i<rawAlerts.length;i++){
+  const a=rawAlerts[i];
+  if(!a||typeof a!=='object')continue;
+  if(t!==null&&finite(a.at_s)&&a.at_s>t)continue;
+  const at_s=finite(a.at_s)?a.at_s:0;
+  const atLabel=finite(a.at_s)?formatShiftClock(a.at_s):'--:--';
+  const predicted_at_s=finite(a.predicted_at_s)?a.predicted_at_s:null;
+  const predictedLabel=predicted_at_s!==null?formatShiftClock(predicted_at_s):null;
+  const lead_s=predicted_at_s!==null&&finite(a.at_s)?Math.round(predicted_at_s-a.at_s):null;
+  const timingText=predictedLabel!==null
+   ?(lead_s!==null&&lead_s>=0
+    ?`предупреждение в ${atLabel} → ожидается в ${predictedLabel} (через ${lead_s} с)`
+    :`предупреждение в ${atLabel} → ожидается в ${predictedLabel}`)
+   :`предупреждение в ${atLabel} → время порога не определено`;
+  const rawStatus=typeof a.status==='string'&&a.status.trim()?a.status.trim():'active';
+  const statusInfo=DISPATCHER_ALERT_STATUS_RU[rawStatus]??{label:rawStatus,tone:'neutral' as DispatcherAlertStatusTone};
+  const ruleId=typeof a.rule_id==='string'&&a.rule_id.trim()?a.rule_id.trim():'—';
+  const ruleTitle=ruleById.get(ruleId)?.title??ruleId;
+  const zoneId=typeof a.zone_id==='string'&&a.zone_id.trim()?a.zone_id.trim():'';
+  const id=typeof a.id==='string'&&a.id.trim()?a.id.trim():`d-alert-${i}`;
+  const title=typeof a.title==='string'&&a.title.trim()?a.title.trim():ruleTitle;
+  const text=typeof a.text==='string'&&a.text.trim()?a.text.trim():'';
+  alerts.push({
+   id,
+   rule_id:ruleId,
+   ruleTitle,
+   zone_id:zoneId,
+   zoneLabel:zoneId?controlZoneLabel(zoneId):'—',
+   at_s,
+   atLabel,
+   predicted_at_s,
+   predictedLabel,
+   lead_s,
+   timingText,
+   status:rawStatus,
+   statusLabel:statusInfo.label,
+   statusTone:statusInfo.tone,
+   title,
+   text,
+   why:normalizeWhy(a.why),
+  });
+ }
+
+ const rawRecs=Array.isArray(block.recommendations)?block.recommendations:[];
+ const recommendations:ControlDispatcherRecommendationItem[]=[];
+ for(let i=0;i<rawRecs.length;i++){
+  const r=rawRecs[i];
+  if(!r||typeof r!=='object')continue;
+  if(t!==null&&finite(r.at_s)&&r.at_s>t)continue;
+  const at_s=finite(r.at_s)?r.at_s:0;
+  const timeLabel=finite(r.at_s)?formatShiftClock(r.at_s):'--:--';
+  const zoneId=typeof r.zone_id==='string'&&r.zone_id.trim()?r.zone_id.trim():'';
+  const id=typeof r.id==='string'&&r.id.trim()?r.id.trim():`d-rec-${i}`;
+  const text=typeof r.text==='string'&&r.text.trim()?r.text.trim():'—';
+  const applied=Boolean(r.applied);
+  const outcome=typeof r.outcome==='string'&&r.outcome.trim()?r.outcome.trim():null;
+  const statusLabel=applied
+   ?(outcome?`Сделано: ${outcome}`:'Сделано')
+   :'Упущено';
+  recommendations.push({
+   id,
+   at_s,
+   timeLabel,
+   zone_id:zoneId,
+   zoneLabel:zoneId?controlZoneLabel(zoneId):'—',
+   text,
+   applied,
+   outcome,
+   statusLabel,
+   why:normalizeWhy(r.why),
+  });
+ }
+
+ const rawAssignments=Array.isArray(block.assignments)?block.assignments:[];
+ const assignmentsAll:ControlDispatcherAssignmentItem[]=[];
+ for(let i=0;i<rawAssignments.length;i++){
+  const a=rawAssignments[i];
+  if(!a||typeof a!=='object')continue;
+  if(t!==null&&finite(a.at_s)&&a.at_s>t)continue;
+  const at_s=finite(a.at_s)?a.at_s:0;
+  const timeLabel=finite(a.at_s)?formatShiftClock(a.at_s):'--:--';
+  const taskId=typeof a.task_id==='string'&&a.task_id.trim()?a.task_id.trim():`T-${i+1}`;
+  const robotId=typeof a.robot_id==='string'&&a.robot_id.trim()?a.robot_id.trim():'ROBOT';
+  const kind=typeof a.kind==='string'&&a.kind.trim()?a.kind.trim():'robot';
+  const kindLabel=ROBOT_KIND_RU[kind]??kind;
+  const action=typeof a.action==='string'&&a.action.trim()?a.action.trim():taskId;
+  const rawCands:readonly DispatcherAssignmentCandidate[]=Array.isArray(a.candidates)?a.candidates:[];
+  const candidates:ControlDispatcherCandidateItem[]=rawCands.map((c,ci)=>{
+   const cid=typeof c?.robot_id==='string'&&c.robot_id.trim()?c.robot_id.trim():`R-${ci+1}`;
+   const eta=finite(c?.eta_s)?c.eta_s:null;
+   const etaLabel=eta===null?'—':`${fmtNum(eta)} с`;
+   const outcome=typeof c?.outcome==='string'&&c.outcome.trim()?c.outcome.trim():'—';
+   const outcomeLabel=DISPATCHER_CANDIDATE_OUTCOME_RU[outcome]??outcome;
+   return {
+    robot_id:cid,
+    eta_s:eta,
+    etaLabel,
+    outcome,
+    outcomeLabel,
+    chosen:outcome==='chosen',
+   };
+  });
+  assignmentsAll.push({
+   id:`${taskId}:${Math.round(at_s)}:${robotId}`,
+   task_id:taskId,
+   at_s,
+   timeLabel,
+   robot_id:robotId,
+   kind,
+   kindLabel,
+   action,
+   candidates,
+   why:normalizeWhy(a.why),
+  });
+ }
+ const assignments=assignmentsAll.length>8?assignmentsAll.slice(-8):assignmentsAll;
+ const showAssignments=rawCopy==='C'||rawMode==='automatic'||assignments.length>0;
+
+ const evaluation=block.evaluation&&Array.isArray(block.evaluation.problems)
+  ?computeDispatcherEvaluationSummary(block.evaluation.problems)
+  :null;
+
+ const totalDecisions=alerts.length+recommendations.length+(showAssignments?assignments.length:0);
+ const countLabel=String(totalDecisions);
+
+ return {
+  copy:rawCopy,
+  mode:rawMode,
+  modeLabel:modeMeta.label,
+  modeTone:modeMeta.tone,
+  rules,
+  alerts,
+  recommendations,
+  assignments,
+  showAssignments,
+  evaluation,
+  countLabel,
+ };
+}
+
 export function computeControlTowerModel(snapshot:ControlTowerSnapshot|null|undefined,copy:ControlCopy):ControlTowerViewModel{
  const hasRobots=hasUsableRobots(snapshot);
- const secondCopyCode:'B'|'C'=hasRobots&&snapshot.robots.copy==='C'?'C':'B';
+ const hasDispatcher=!!snapshot?.dispatcher;
+ const secondCopyCode:'B'|'C'=(hasRobots&&snapshot.robots.copy==='C')||snapshot?.dispatcher?.second?.copy==='C'?'C':'B';
  const copyCode:'A'|'B'|'C'=copy==='A'?'A':secondCopyCode;
  const copySubtitle=copyCode==='A'
   ?'Как сейчас (ручной склад)'
@@ -541,8 +1028,8 @@ export function computeControlTowerModel(snapshot:ControlTowerSnapshot|null|unde
    state:'loading',
    stateMessage:'Снимок модели подготавливается. Показатели, тревоги и флот появятся сразу после загрузки смены.',
    copy,copyCode,secondCopyCode,copySubtitle,
-   at_s:null,timeLabel:'--:--',hasRobots,
-   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',
+   at_s:null,timeLabel:'--:--',hasRobots,hasDispatcher:false,
+   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',dispatcher:null,
   };
  }
 
@@ -551,8 +1038,8 @@ export function computeControlTowerModel(snapshot:ControlTowerSnapshot|null|unde
    state:'error',
    stateMessage:'Снимок модели недоступен. Повторите загрузку склада, чтобы восстановить телеметрию.',
    copy,copyCode,secondCopyCode,copySubtitle,
-   at_s:null,timeLabel:'--:--',hasRobots,
-   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',
+   at_s:null,timeLabel:'--:--',hasRobots,hasDispatcher:false,
+   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',dispatcher:null,
   };
  }
 
@@ -564,14 +1051,15 @@ export function computeControlTowerModel(snapshot:ControlTowerSnapshot|null|unde
    copy,copyCode,secondCopyCode,copySubtitle,
    at_s:finite(snapshot.t)?snapshot.t:null,
    timeLabel:formatShiftClock(snapshot.t),
-   hasRobots,
-   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',
+   hasRobots,hasDispatcher,
+   kpis:[],alerts:[],fleet:[],fleetSummaryText:'',dispatcher:null,
   };
  }
 
  const kpis=extractControlKpis(snapshot,copy);
  const alerts=extractControlAlerts(snapshot,copy);
  const fleet=extractControlFleet(snapshot,copy);
+ const dispatcher=extractControlDispatcher(snapshot,copy);
  const fleetSummaryText=copy==='B'&&hasRobots
   ?`${fleet.length} ед.`
   :'';
@@ -583,9 +1071,11 @@ export function computeControlTowerModel(snapshot:ControlTowerSnapshot|null|unde
   at_s:finite(snapshot.t)?snapshot.t:0,
   timeLabel:formatShiftClock(snapshot.t),
   hasRobots,
+  hasDispatcher,
   kpis,
   alerts,
   fleet,
   fleetSummaryText,
+  dispatcher,
  };
 }

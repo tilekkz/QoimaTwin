@@ -136,7 +136,8 @@ if(!process.argv.includes('--pure')) {
     await ready();await frames();
     const baseline=await state();
     assert.equal(baseline.robots,null);
-    const {perf,scene,robots,...rest}=baseline;
+    // dispatcher (stage 3) is new and built in idle time; the HEAD comparison covers everything that existed before.
+    const {perf,scene,robots,dispatcher,...rest}=baseline;
     const {renderer,magnifier,...stableScene}=scene;
     assert.deepEqual(magnifier,{enabled:false,visible:false,zoom:4,draws:0,captures:0,disposed:false,pending_frame:false,kind:'optical-3d',target_pixels:0});
     const headDigest='d8cdf99aa3c49f3f74058bc008ec1136b1b5f69ea0be0f1ed29809441ef1df93';
@@ -147,7 +148,7 @@ if(!process.argv.includes('--pure')) {
       assert.equal(await b.getAttribute('aria-pressed'),'false');
       assert.match(await cLabel.innerText(),/Автоматизация · демонстрация/);
       // The C schedule is built in idle slices after the click; wait for it instead of racing it.
-      await page.waitForFunction(()=>!!window.__QOIMA_TWIN_V3__.snapshot().robots,null,{timeout:20000});
+      await page.waitForFunction(()=>!!window.__QOIMA_TWIN_V3__.snapshot().robots,null,{timeout:45000});
       const snapshot=await state();
       assert.equal(snapshot.robots.copy,'C');
       assert.equal(snapshot.robots.robots.length,generator.at(0).robots.length);

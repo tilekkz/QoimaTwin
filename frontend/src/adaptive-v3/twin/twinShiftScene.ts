@@ -10,7 +10,8 @@ import type {Effects,Variant} from './twinScenario';
 import {createTwinShiftGenerator} from './twinShift';
 import type {ShiftPose} from './twinShiftRoutes';
 import {shiftProblemActive} from './twinShiftProblems';
-import {createTwinRobotsAsync,type TwinRobots} from './twinRobots';
+import {createTwinRobotsAsync,runInIdle,type TwinRobots} from './twinRobots';
+import {buildDispatcherTimeline,dispatcherBlockA,dispatcherBlockC,evaluateForecasts,type DispatchEvaluation,type DispatcherTimeline} from './twinDispatcher';
 import {createTwinRobotsScene} from './twinRobotsScene';
 
 type Part={mesh:THREE.InstancedMesh;tint:boolean;poses:THREE.Matrix4[];carry:THREE.Matrix4[];work:THREE.Matrix4[];seat:THREE.Matrix4;rest:THREE.Matrix4};
@@ -23,6 +24,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  let generator=createTwinShiftGenerator(bundle,policy,plan,access),at=0,variant:Variant='A',disposed=false,effects:Effects='full',detail=true,viewReady=false,clipPadX=0,clipPadY=0;
  let automation=false,robots:TwinRobots|undefined,robotScene:ReturnType<typeof createTwinRobotsScene>|undefined,robotsBuild:AbortController|undefined;
  const robotsReady=new Set<()=>void>();
+ let dispatch:{A:DispatcherTimeline;B:DispatcherTimeline;evaluation:DispatchEvaluation}|undefined,dispatchBuild:AbortController|undefined;
  let currentPlan=plan,viewCamera:THREE.OrthographicCamera|undefined;
  const root=new THREE.Group();root.name='twin_seeded_demo_shift';root.userData.demoShift=true;
  const owned:(THREE.BufferGeometry|THREE.Material)[]=[],batches:Batch[]=[],parts:Part[]=[],saved:{node:THREE.Object3D;visible:boolean}[]=[];
@@ -150,17 +152,26 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
    if(automation){mountRobots();apply(variant,at);}for(const f of robotsReady)f();
   },error=>{if(!control.signal.aborted)console.error('C schedule failed',error);});
  }
- function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;generator=createTwinShiftGenerator(bundle,policy,next,nextAccess);currentPlan=next;robots=undefined;robotScene?.dispose();robotScene=undefined;buildRobots();apply(variant,at);}
+ // Dispatcher rules replay the measured shift second by second (~0.4 s per copy): idle slices too.
+ function buildDispatcher(){
+  dispatchBuild?.abort();const control=new AbortController(),source=generator;dispatchBuild=control;
+  runInIdle((function*(){const A=yield* buildDispatcherTimeline(bundle,source,'A'),B=yield* buildDispatcherTimeline(bundle,source,'B');return {A,B,evaluation:evaluateForecasts(A.alerts)};})(),control.signal).then(next=>{
+   if(disposed||control.signal.aborted||source!==generator)return;dispatchBuild=undefined;dispatch=next;for(const f of robotsReady)f();
+  },error=>{if(!control.signal.aborted)console.error('Dispatcher failed',error);});
+ }
+ function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;generator=createTwinShiftGenerator(bundle,policy,next,nextAccess);currentPlan=next;robots=undefined;robotScene?.dispose();robotScene=undefined;dispatch=undefined;buildRobots();buildDispatcher();apply(variant,at);}
  function setAutomation(next:boolean){
   automation=next;
   if(next)mountRobots();else {robotScene?.dispose();robotScene=undefined;}
  }
  function snapshot(){return generator.snapshot(at);}
- function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();robotsReady.clear();robotScene?.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
- buildRobots();
+ function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
+ buildRobots();buildDispatcher();
  return {apply,actorPosition,workers,setPlan,snapshot,setView,setAutomation,
   robotsReady:()=>!!robots,onRobotsReady:(f:()=>void)=>{robotsReady.add(f);return ()=>robotsReady.delete(f);},
   robotSnapshot:(t:number)=>automation?robots?.snapshot(t)??null:null,
+  /** A: advisory rules over copy A. second: only for C, where the same rules run on the B layout and robots act. */
+  dispatcherSnapshot:(t:number)=>dispatch?{A:dispatcherBlockA(dispatch.A,dispatch.evaluation,t),second:automation&&robots?dispatcherBlockC(dispatch.B,robots.decisions,t):null}:null,
   robot:(id:string,t:number)=>automation?robots?.at(t).robots.find(r=>r.id===id):undefined,
   routeSummary:()=>{let A_m=0,B_m=0,count=0;for(const a of generator.actors)if(a.cart||a.vehicle!==null){A_m+=a.paths.A.length*2;B_m+=a.paths.B.length*2;count++;}return {count,A_m,B_m};},actorInfo:(id:string)=>{const a=generator.actors.find(a=>a.id===id);return a?{id:a.id,role:a.role,extra:a.extra,zone:a.zone,A_m:a.paths.A.length*2,B_m:a.paths.B.length*2,vehicle:a.vehicle===null?null:generator.fleet[a.vehicle].id}:null;},summary:(v:Variant,t:number)=>generator.sample(v,t).summary,carrierFrames:()=>[],dynamicObjects:()=>[root],setEffects:(v:Effects)=>{effects=v;},setDetail:(v:boolean)=>{detail=v;},dispose};
 }
