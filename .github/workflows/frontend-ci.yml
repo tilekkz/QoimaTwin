@@ -1,0 +1,51 @@
+name: frontend-ci
+
+on:
+  push:
+    paths: ["frontend/**", "contracts/**", "backend/app/**", ".github/workflows/frontend-ci.yml"]
+  pull_request:
+    paths: ["frontend/**", "contracts/**", "backend/app/**", ".github/workflows/frontend-ci.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install frontend
+        working-directory: frontend
+        run: npm ci
+      - name: Type check and build
+        working-directory: frontend
+        run: npm run build
+      - name: Backend run for the contract test (10 min, normal)
+        working-directory: backend
+        run: |
+          uv sync --locked
+          uv run python -m app.cli simulate --profile large-normal --horizon-s 600 --format v2 --include-inline --out "$RUNNER_TEMP/contract-run"
+      # Google Chrome is preinstalled on ubuntu-latest; playwright.config uses channel 'chrome'.
+      - name: Playwright smoke + backend contract
+        working-directory: frontend
+        env:
+          QOIMA_CONTRACT_RUN: ${{ runner.temp }}/contract-run/run.json
+        run: npm run test:smoke
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-results
+          path: frontend/test-results
+          if-no-files-found: ignore
