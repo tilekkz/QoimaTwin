@@ -27,7 +27,7 @@ async function renderFrames(page: Page, count = 3) {
 }
 const distance = (a: number[], b: number[]) => Math.hypot(...a.map((value, axis) => value - b[axis]));
 
-test('all 21 exported GLBs are selected through UI and captured in four actual browser views', async ({ page, request }, testInfo) => {
+test('all 21 exported GLBs are selected through UI and captured in four actual browser views @gpu', async ({ page, request }, testInfo) => {
   test.setTimeout(300_000);
   const errors = await openWarehouse(page);
   const actualIds = await page.locator('[data-asset]').evaluateAll(buttons => buttons.map(button => button.getAttribute('data-asset')));
@@ -62,7 +62,7 @@ test('all 21 exported GLBs are selected through UI and captured in four actual b
   expect(errors).toEqual([]);
 });
 
-test('actual posed driver, forklift and carried pallet anchors stay connected through travel and turns', async ({ page }) => {
+test('actual posed driver, forklift and carried pallet anchors stay connected through travel and turns @gpu', async ({ page }) => {
   const errors = await openWarehouse(page);
   const cases = await page.evaluate(() => {
     const run = (window as any).__QOIMA_VIEWER__.replay.getRun();

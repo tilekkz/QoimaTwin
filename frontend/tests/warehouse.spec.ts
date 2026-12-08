@@ -73,7 +73,7 @@ test('v2 overview renders the complete local registry with one canvas and mute',
   expect(errors).toEqual([]);
 });
 
-test('zoom, slot selection, quality and responsive UI retain the full warehouse', async ({ page, context }) => {
+test('zoom, slot selection, quality and responsive UI retain the full warehouse @gpu', async ({ page, context }) => {
   const { errors } = await openWarehouse(page, context), initial = (await state(page)).distance;
   const canvas = page.locator('canvas'), bounds = await canvas.boundingBox();
   expect(bounds).toBeTruthy();
@@ -104,7 +104,7 @@ test('zoom, slot selection, quality and responsive UI retain the full warehouse'
   expect(errors).toEqual([]);
 });
 
-test('play/pause, seek and reset hold the blocked tote and never duplicate cargo', async ({ page, context }) => {
+test('play/pause, seek and reset hold the blocked tote and never duplicate cargo @gpu', async ({ page, context }) => {
   const { errors } = await openWarehouse(page, context);
   await page.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
   await expect.poll(async () => (await state(page)).replay.time).toBeGreaterThan(.05);
@@ -155,7 +155,7 @@ test('play/pause, seek and reset hold the blocked tote and never duplicate cargo
   expect(errors).toEqual([]);
 });
 
-test('all reference gallery images load from the local project', async ({ page, context }) => {
+test('all reference gallery images load from the local project @gpu', async ({ page, context }) => {
   const { errors } = await openWarehouse(page, context);
   await page.getByRole('button', { name: /^Референсы/ }).click();
   const figures = page.locator('.gallery-grid figure'); await expect(figures).toHaveCount(21);
@@ -170,7 +170,7 @@ test('all reference gallery images load from the local project', async ({ page, 
   await expect(page.locator('canvas')).toHaveCount(1); expect(errors).toEqual([]);
 });
 
-test('reduced motion pauses presentation without dropping actors or making sound', async ({ page, context }) => {
+test('reduced motion pauses presentation without dropping actors or making sound @gpu', async ({ page, context }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const { errors } = await openWarehouse(page, context);
   expect((await state(page)).reducedMotion).toBe(true);
@@ -188,7 +188,7 @@ test('reduced motion pauses presentation without dropping actors or making sound
   expect(errors).toEqual([]);
 });
 
-test('wrong Run version is rejected through import UI without replacing the scene', async ({ page, context }) => {
+test('wrong Run version is rejected through import UI without replacing the scene @gpu', async ({ page, context }) => {
   const { errors } = await openWarehouse(page, context), previous = (await state(page)).replay.runId;
   await page.locator('input[type=file]').setInputFiles({ name: 'unsupported-run.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ schema_version: '1.0', layout_version: 'qoyma-20x18-v1' })) });
   await expect(page.getByRole('alert')).toContainText('Unsupported Run/layout version');
@@ -200,7 +200,7 @@ test('wrong Run version is rejected through import UI without replacing the scen
   expect((await state(page)).replay.time).toBe(0); expect(errors).toEqual([]);
 });
 
-test('follow order changes tote to parcel to pallet, pans on seek and clears after dispatch', async ({ page, context }) => {
+test('follow order changes tote to parcel to pallet, pans on seek and clears after dispatch @gpu', async ({ page, context }) => {
   const { errors } = await openWarehouse(page, context);
   const stages = await page.evaluate(() => {
     const run = (window as any).__QOIMA_VIEWER__.replay.getRun();
@@ -237,7 +237,7 @@ test('follow order changes tote to parcel to pallet, pans on seek and clears aft
   expect(errors).toEqual([]);
 });
 
-test('actual WebAudio unlocks through UI, emits a cue and stops on pause, seek, reset and mute', async ({ page, context }) => {
+test('actual WebAudio unlocks through UI, emits a cue and stops on pause, seek, reset and mute @gpu', async ({ page, context }) => {
   // The real AudioContext graph runs; Chromium --mute-audio suppresses all
   // speaker output. No sound is played audibly and no audio API is mocked.
   const { errors } = await openWarehouse(page, context);

@@ -37,11 +37,13 @@ jobs:
           uv sync --locked
           uv run python -m app.cli simulate --profile large-normal --horizon-s 600 --format v2 --include-inline --out "$RUNNER_TEMP/contract-run"
       # Google Chrome is preinstalled on ubuntu-latest; playwright.config uses channel 'chrome'.
+      # Tests tagged @gpu render the full V2 warehouse and stall under software WebGL on this
+      # GPU-less runner; they run locally (npm run test:smoke) until a GPU runner exists.
       - name: Playwright smoke + backend contract
         working-directory: frontend
         env:
           QOIMA_CONTRACT_RUN: ${{ runner.temp }}/contract-run/run.json
-        run: npm run test:smoke
+        run: npx playwright test --grep-invert @gpu
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

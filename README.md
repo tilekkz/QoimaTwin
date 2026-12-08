@@ -31,7 +31,7 @@ cd backend; uv run ruff check .; uv run mypy app tests; uv run pytest -q
 cd frontend; npm run build; npm run test:smoke
 ```
 
-`frontend-ci` дополнительно генерирует 10-минутный прогон бэкендом и проверяет, что V2-адаптер принимает его без потерь (`frontend/tests/backend-contract.spec.ts`); `tests/v3-pages.spec.ts` открывает каждую V3-страницу сборки.
+`frontend-ci` дополнительно генерирует 10-минутный прогон бэкендом и проверяет, что V2-адаптер принимает его без потерь (`frontend/tests/backend-contract.spec.ts`); `tests/v3-pages.spec.ts` открывает каждую V3-страницу сборки. Тесты с тегом `@gpu` (полная V2-сцена) на раннере без видеокарты не идут — их гоняем локально через `npm run test:smoke`.
 
 ## Честность данных
 
