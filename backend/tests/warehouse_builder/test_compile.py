@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from typing import Any
 
 import pytest
 
@@ -30,11 +31,14 @@ BOX = {
 }
 
 
-def mod(mid: str, x: float, z: float, yaw: float = 0.0, rack: str = "R") -> dict:
+V3 = tuple[dict[str, Any], dict[str, Any]]
+
+
+def mod(mid: str, x: float, z: float, yaw: float = 0.0, rack: str = "R") -> dict[str, Any]:
     return {"module_id": mid, "rack_type": rack, "zone_id": "S", "pos_xz": [x, z], "yaw_rad": yaw}
 
 
-def tiny(**changes) -> WarehouseSpec:
+def tiny(**changes: Any) -> WarehouseSpec:
     """20 x 10 m hall, one storage zone, one walk rack facing +Z, one port on the north wall."""
     base = {
         "spec_id": "tiny",
@@ -58,14 +62,14 @@ def codes(spec: WarehouseSpec) -> set[str]:
 
 
 @pytest.fixture(scope="module")
-def v3():
+def v3() -> V3:
     source = json.loads(
         (repository_root() / SOURCE / "storage-slots-v3.json").read_text(encoding="utf-8")
     )
     return source, compile_warehouse(v3_template())
 
 
-def test_v3_counts_and_validity(v3):
+def test_v3_counts_and_validity(v3: V3) -> None:
     source, compiled = v3
     assert len(compiled["modules"]) == len(source["modules"]) == 132
     assert len(compiled["slots"]) == len(source["slots"]) == 776
@@ -73,7 +77,7 @@ def test_v3_counts_and_validity(v3):
     assert all(s["reachable"] for s in compiled["slots"])
 
 
-def test_v3_every_slot_matches_source_geometry(v3):
+def test_v3_every_slot_matches_source_geometry(v3: V3) -> None:
     source, compiled = v3
     ours = {s["slot_id"].replace("v3:module:", "v3:slot:"): s for s in compiled["slots"]}
     assert set(ours) == {s["slot_id"] for s in source["slots"]}
@@ -89,7 +93,7 @@ def test_v3_every_slot_matches_source_geometry(v3):
         assert o["cell_payload_kg"] == s["max_payload_kg"]
 
 
-def test_v3_module_bounds_and_volume(v3):
+def test_v3_module_bounds_and_volume(v3: V3) -> None:
     source, compiled = v3
     by_id = {m["module_id"]: m for m in compiled["modules"]}
     for m in source["modules"]:
@@ -103,7 +107,7 @@ def test_v3_module_bounds_and_volume(v3):
     assert compiled["volume"]["gross_volume_m3"] == 144 * 72 * 8
 
 
-def test_compile_is_deterministic():
+def test_compile_is_deterministic() -> None:
     assert compile_warehouse(v3_template()) == compile_warehouse(v3_template())
     assert spec_hash(v3_template()) == spec_hash(v3_template())
 
@@ -111,7 +115,7 @@ def test_compile_is_deterministic():
 # --- Arithmetic and traffic ---
 
 
-def test_volume_and_fill_by_hand():
+def test_volume_and_fill_by_hand() -> None:
     c = compile_warehouse(tiny(stock=[{"sku_id": "box", "slot_id": "M1:L1:B1"}]))
     assert c["valid"], c["issues"]
     v = c["volume"]["all"]
@@ -124,7 +128,7 @@ def test_volume_and_fill_by_hand():
     assert c["volume"]["stock_mass_kg"] == 10
 
 
-def test_slot_geometry_respects_yaw():
+def test_slot_geometry_respects_yaw() -> None:
     c = compile_warehouse(tiny(modules=[mod("M1", 10, 5, math.pi / 2)]))
     slot = next(s for s in c["slots"] if s["slot_id"] == "M1:L1:B1")
     # yaw +90 deg: local front +Z becomes world +X and local bay x=-0.5 becomes world z=5.5
@@ -132,14 +136,14 @@ def test_slot_geometry_respects_yaw():
     assert slot["bin_anchor"][2] == pytest.approx(5.5)
 
 
-def test_distance_to_port_is_a_grid_path():
+def test_distance_to_port_is_a_grid_path() -> None:
     slot = next(s for s in compile_warehouse(tiny())["slots"] if s["slot_id"] == "M1:L1:B1")
     straight = math.dist(slot["access_point_xz"], (10, 10))
     assert slot["reachable"]
     assert straight - 1.0 <= slot["distance_to_port_m"] <= straight * 1.2 + 1.0
 
 
-def test_row_expansion_matches_explicit_modules():
+def test_row_expansion_matches_explicit_modules() -> None:
     row = tiny(
         modules=[],
         rack_rows=[
@@ -159,7 +163,7 @@ def test_row_expansion_matches_explicit_modules():
     assert compile_warehouse(row)["valid"]
 
 
-def test_narrow_aisle_blocks_forklift_but_not_people():
+def test_narrow_aisle_blocks_forklift_but_not_people() -> None:
     """A rack faces a 1.5 m aisle closed by a wall of racks.
 
     Wide enough to walk, too narrow for the forklift.
@@ -179,7 +183,7 @@ def test_narrow_aisle_blocks_forklift_but_not_people():
         assert ("SLOT_UNREACHABLE" in {i["code"] for i in c["issues"]}) is not reachable
 
 
-def test_walled_in_rack_is_unreachable_for_people_too():
+def test_walled_in_rack_is_unreachable_for_people_too() -> None:
     ring = [
         mod("N", 10, 6.0, math.pi),
         mod("Wl", 7.5, 4.5, math.pi / 2),
@@ -294,11 +298,11 @@ def test_walled_in_rack_is_unreachable_for_people_too():
         ),
     ],
 )
-def test_issue_codes(change, code):
+def test_issue_codes(change: dict[str, Any], code: str) -> None:
     assert code in codes(tiny(**change))
 
 
-def test_stock_fit_payload_and_rack_rules():
+def test_stock_fit_payload_and_rack_rules() -> None:
     big = {
         "sku_id": "big",
         "unit_dims_xyz_m": [1, 1, 1],
@@ -319,7 +323,7 @@ def test_stock_fit_payload_and_rack_rules():
     assert "MODULE_OVER_PAYLOAD" in codes(tiny(skus=[heavy], stock=stock))  # 4 x 90 kg > 300 kg
 
 
-def test_handling_unit_may_turn_90_degrees_to_fit():
+def test_handling_unit_may_turn_90_degrees_to_fit() -> None:
     shallow = {**RACK, "cell_usable_xyz_m": [0.9, 0.8, 0.6]}
     deep = {**BOX, "sku_id": "d", "handling_unit_dims_xyz_m": [0.5, 0.5, 0.85]}  # fits only turned
     assert "STOCK_DOES_NOT_FIT" not in codes(

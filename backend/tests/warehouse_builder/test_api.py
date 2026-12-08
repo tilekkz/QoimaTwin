@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,7 +19,7 @@ PICKER = {"actor_id": "picker-1", "role": "picker", "home_zone": "S"}
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path: Path) -> Iterator[TestClient]:
     app = FastAPI()
     attach_error_handlers(app)
     attach_warehouse_routes(app, tmp_path)
@@ -25,18 +28,18 @@ def client(tmp_path):
 
 
 @pytest.fixture
-def tiny_wh(client):
+def tiny_wh(client: TestClient) -> TestClient:
     r = client.post(URL, json={"warehouse_id": "w1", "spec": tiny().model_dump(mode="json")})
     assert r.status_code == 201, r.text
     return client
 
 
-def test_create_app_exposes_routes(tmp_path):
+def test_create_app_exposes_routes(tmp_path: Path) -> None:
     with TestClient(create_app(tmp_path)) as c:
         assert c.get(URL).json() == []
 
 
-def test_create_from_template_matches_v3(client):
+def test_create_from_template_matches_v3(client: TestClient) -> None:
     r = client.post(URL, json={"warehouse_id": "main", "template": "qoima-144x72"})
     assert r.status_code == 201, r.text
     assert r.json()["valid"] and r.json()["version"] == 1
@@ -46,7 +49,7 @@ def test_create_from_template_matches_v3(client):
     assert client.get(f"{URL}/main").json()["spec"]["spec_id"] == "main"
 
 
-def test_create_rejects_bad_requests(client):
+def test_create_rejects_bad_requests(client: TestClient) -> None:
     assert client.post(URL, json={"warehouse_id": "x"}).status_code == 422
     assert (
         client.post(URL, json={"warehouse_id": "../evil", "template": "qoima-144x72"}).status_code
@@ -59,12 +62,12 @@ def test_create_rejects_bad_requests(client):
     assert client.get(f"{URL}/missing").status_code == 404
 
 
-def test_duplicate_create_conflicts(tiny_wh):
+def test_duplicate_create_conflicts(tiny_wh: TestClient) -> None:
     r = tiny_wh.post(URL, json={"warehouse_id": "w1", "spec": tiny().model_dump(mode="json")})
     assert r.status_code == 409
 
 
-def test_staff_crud_and_versions(tiny_wh):
+def test_staff_crud_and_versions(tiny_wh: TestClient) -> None:
     c = tiny_wh
     assert c.post(f"{URL}/w1/staff", json=PICKER).json()["version"] == 2
     assert c.post(f"{URL}/w1/staff", json=PICKER).status_code == 409
@@ -82,19 +85,19 @@ def test_staff_crud_and_versions(tiny_wh):
     assert [s["role"] for s in c.get(f"{URL}/w1/staff", params={"version": 3}).json()] == ["packer"]
 
 
-def test_schema_error_is_422_and_not_committed(tiny_wh):
+def test_schema_error_is_422_and_not_committed(tiny_wh: TestClient) -> None:
     r = tiny_wh.post(f"{URL}/w1/staff", json={**PICKER, "role": "astronaut"})
     assert r.status_code == 422
     assert tiny_wh.get(f"{URL}/w1").json()["meta"]["head"] == 1
 
 
-def test_if_match_guards_concurrent_edits(tiny_wh):
+def test_if_match_guards_concurrent_edits(tiny_wh: TestClient) -> None:
     c = tiny_wh
     assert c.post(f"{URL}/w1/staff", json=PICKER, headers={"If-Match": "0"}).status_code == 409
     assert c.post(f"{URL}/w1/staff", json=PICKER, headers={"If-Match": "1"}).status_code == 201
 
 
-def test_stock_items_and_volume(tiny_wh):
+def test_stock_items_and_volume(tiny_wh: TestClient) -> None:
     c = tiny_wh
     r = c.post(f"{URL}/w1/stock", json={"sku_id": "box", "slot_id": "M1:L1:B1"})
     assert r.status_code == 201 and r.json()["valid"]
@@ -107,7 +110,7 @@ def test_stock_items_and_volume(tiny_wh):
     assert c.delete(f"{URL}/w1/stock/box@M1:L1:B1").status_code == 200
 
 
-def test_semantic_problem_is_saved_and_reported(tiny_wh):
+def test_semantic_problem_is_saved_and_reported(tiny_wh: TestClient) -> None:
     c = tiny_wh
     r = c.post(f"{URL}/w1/stock", json={"sku_id": "box", "slot_id": "nowhere"})
     assert r.status_code == 201 and not r.json()["valid"]
@@ -115,7 +118,7 @@ def test_semantic_problem_is_saved_and_reported(tiny_wh):
     assert not v["valid"] and "STOCK_UNKNOWN_SLOT" in {i["code"] for i in v["issues"]}
 
 
-def test_modules_zones_and_objects(tiny_wh):
+def test_modules_zones_and_objects(tiny_wh: TestClient) -> None:
     c = tiny_wh
     module = {"module_id": "M2", "rack_type": "R", "zone_id": "S", "pos_xz": [5, 3], "yaw_rad": 0}
     assert c.post(f"{URL}/w1/modules", json=module).status_code == 201
@@ -131,7 +134,7 @@ def test_modules_zones_and_objects(tiny_wh):
     assert c.get(f"{URL}/w1/volume").json()["all"]["slots"] == 8
 
 
-def test_fork_and_diff(tiny_wh):
+def test_fork_and_diff(tiny_wh: TestClient) -> None:
     c = tiny_wh
     r = c.post(f"{URL}/w1/variants", json={"warehouse_id": "w1-wide"})
     assert r.status_code == 201
@@ -144,7 +147,7 @@ def test_fork_and_diff(tiny_wh):
     assert {w["warehouse_id"] for w in c.get(URL).json()} == {"w1", "w1-wide"}
 
 
-def test_replace_whole_spec(tiny_wh):
+def test_replace_whole_spec(tiny_wh: TestClient) -> None:
     spec = tiny(name="renamed").model_dump(mode="json")
     r = tiny_wh.put(f"{URL}/w1", json={"spec": spec}, headers={"If-Match": "1"})
     assert r.status_code == 200 and r.json()["version"] == 2
