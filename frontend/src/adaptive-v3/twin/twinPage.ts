@@ -2,6 +2,7 @@ import './twin.css';
 import type {Scene} from 'three';
 import {createTwinInventory,type TwinInventory,type TwinInventoryMode} from './twinInventory';
 import {createTwinShiftScene} from './twinShiftScene';
+import {coordinatorGeometry,createCoordinatorTimeline,loadCoordinatorRun} from './coordinatorRun';
 import {ROBOT_KIND_LABEL,ROBOT_PHASE_LABEL} from './twinRobots';
 import {validateRoutePolicy} from '../warehouseRouting';
 import {mountPlacementComparison} from './twinPlacementComparison';
@@ -411,7 +412,32 @@ function seek(next:number,clockAdvance=false){
  river.setAttribute('aria-valuenow',String(Math.round(t)));twin?.setTime(t);if(sheet==='time')drawRiver();renderShift();renderNow();renderWorkerStatus();drawMini();controlTower?.refresh(!clockAdvance);
 }
 let shiftUiSecond=-1;
+const runId=new URL(location.href).searchParams.get('run');
+let runState:'off'|'loading'|'ready'|'error'=runId?'loading':'off',runError='';
+/** «Расчёт»: replays a stored V3 coordinator run on copy A instead of the demo shift. */
+async function loadRun(tw:NonNullable<typeof twin>,data:{layout:Parameters<typeof coordinatorGeometry>[0];registry:{workers:Parameters<typeof coordinatorGeometry>[1]}}){
+ if(!runId)return;
+ try{const run=await loadCoordinatorRun(runId);if(twin!==tw)return;tw.setRun(createCoordinatorTimeline(run,coordinatorGeometry(data.layout,data.registry.workers)));runState='ready';}
+ catch(error){if(twin!==tw)return;runState='error';runError=error instanceof Error?error.message:String(error);console.error('Coordinator run failed',error);}
+ shiftUiSecond=-1;renderShift();
+}
+function renderRun(){
+ const s=twin?.runSummary();
+ if(runState==='error'){$('#tw-shift-title').textContent='Демонстрация · расчёт не загружен';$('#tw-source-chip').textContent='Демо-сценарий';$('#tw-shift-note').textContent=`Прогон ${runId!.slice(0,8)}: ${runError}. Показана демонстрационная смена, это не расчёт.`;return false;}
+ $('#tw-shift-title').textContent=`Расчёт · прогон ${runId!.slice(0,8)}`;$('#tw-shift-title').title=runId!;$('#tw-source-chip').textContent='Расчёт';
+ $('#tw-shift-note').textContent='Источник: журнал событий V3-координатора. Позиции и счётчики взяты из расчёта; копия B в этом режиме не считается.';
+ if(runState!=='ready'||!s){$('#tw-shift').dataset.state='loading';$('#tw-shift-status').textContent='Загружаем прогон расчёта…';$('#tw-shift-A').textContent='';$('#tw-shift-B').textContent='';return true;}
+ $('#tw-shift').dataset.state='ready';$('#tw-robots-status').hidden=true;$('#tw-now').hidden=true;
+ const put=(sel:string,text:string)=>{const el=$(sel);if(el.textContent!==text)el.textContent=text;};
+ put('#tw-shift-status',`В работе ${s.workers_busy} из ${s.workers_shown} задействованных · ${s.workers_not_used} без заданий в расчёте`);
+ put('#tw-shift-A',`A · заказов ${s.orders_arrived} · отобрано ${s.picked} · упаковано ${s.packed} · на ленте ${s.on_belt} · отгружено ${s.shipped}`);
+ put('#tw-shift-B',`Конец наблюдения ${mmss(s.horizon_s)} · B не считается`);
+ put('#tw-shift-routes','Движение — интерполяция записанных операций: узлы маршрута, тик начала и плановый тик конца.');
+ return true;
+}
 function renderShift(){
+ // Run counters change at sub-second ticks, so the run panel skips the per-second cache.
+ if(runState!=='off'&&renderRun())return;
  const second=Math.floor(t);if(second===shiftUiSecond&&motionReady)return;shiftUiSecond=second;
  const surface=$('#tw-shift'),a=twin?.shiftSummary('A'),b=twin?.shiftSummary('B');
  if(!a||!b){surface.dataset.state=phase==='error'?'error':'loading';$('#tw-shift-status').textContent=phase==='error'?'Смена недоступна. Повторите загрузку склада.':'Подготавливаем бригаду и маршруты…';return;}
@@ -697,7 +723,7 @@ async function load(){
    const policy=await validateRoutePolicy(await readLocal('/data/v3/route-policy-v3.json',owned.signal),data);
    const motion=createTwinShiftScene(world,data,policy,layoutEnabled?layoutCandidate:null,layoutEnabled?layoutAccess:null);
    if(token!==serial||twin!==tw||scene!==sc){motion.dispose();return;}
-   tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});motionReady=true;syncAutomation();seek(t);controlTower?.refresh(true);setPlaying(playing);
+   tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});motionReady=true;syncAutomation();seek(t);void loadRun(tw,data);controlTower?.refresh(true);setPlaying(playing);
   // Start page link «Режим защиты» opens straight into the walk-through.
   if(new URL(location.href).searchParams.get('present')==='1')goStep(0);
   // Start page links open a scenario card straight away.
@@ -728,7 +754,7 @@ reduced.addEventListener('change',reconcileReducedMotion);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){silenceAudio();setPlaying(false);finishCameraMotion();}else syncSound();});
 window.addEventListener('pagehide',()=>{serial++;controller?.abort();silenceAudio(true);setPlaying(false);disposeAll();setPhase('disposed','Просмотр остановлен.');});
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
-Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,source_kind:'visual_fixture',engine_operation:false,scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary()??null}:null,source_kind:runState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
 function focusControlZone(zoneId:string,v:Variant){
  if(!twin||phase!=='ready')return;
  const f=twin.zoneFocus(zoneId,v);if(f){fly(f.target,f.span);return;}

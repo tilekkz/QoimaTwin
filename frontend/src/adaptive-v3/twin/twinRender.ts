@@ -252,8 +252,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   }finally{scene.matrixWorldAutoUpdate=autoUpdate;scene.background=background;camera.layers.mask=mask;}
  }
 
+ // A coordinator run has no zone alerts or worker reactions: those belong to the demo scenario.
+ const RUN_ATMO=Object.fromEntries(ATMO_ZONES.map(z=>[z.id,{state:'control' as AtmoState,cause:'',since_s:0}]));
+ const atmosphere=(v:Variant)=>motion?.runSummary(t)?RUN_ATMO:sampleAtmosphere(v,t);
  function overlayFor(variant:Variant){
-  const sample=sampleAtmosphere(variant,t),still=reducedMotion();
+  const sample=atmosphere(variant),still=reducedMotion();
   if(layout)layout.paint.visible=variant==='B';
   for(const [id,z]of zones){
    const rect=variant==='B'?layout?.zones.get(id)?.floor_bounds_xz_m:undefined,r=rect??{min:z.min,max:z.max};z.fill.position.set((r.min[0]+r.max[0])/2,.04,(r.min[1]+r.max[1])/2);z.fill.scale.set((r.max[0]-r.min[0])/(z.max[0]-z.min[0]),(r.max[1]-r.min[1])/(z.max[1]-z.min[1]),1);z.center.set((r.min[0]+r.max[0])/2,1.2,(r.min[1]+r.max[1])/2);if(zoneEdgesA.has(id))z.edge.geometry=rect?zoneEdgesB.get(id)!:zoneEdgesA.get(id)!;
@@ -284,7 +287,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   return focus?.[v]??null;
  }
  function domFor(pass:Pass,W:number,H:number){
-  const {variant:v,vp,sc}=pass,sample=sampleAtmosphere(v,t);
+  const {variant:v,vp,sc}=pass,sample=atmosphere(v);
   const el=layers[v];el.hidden=false;el.style.clipPath=`inset(${sc.y}px ${Math.max(0,W-sc.x-sc.w)}px ${Math.max(0,H-sc.y-sc.h)}px ${sc.x}px)`;
   // Reading layout every frame forces a synchronous reflow; the label text never changes, so measure once.
   const lw=labelW[v]||(labelW[v]=labels[v].offsetWidth),lh=labelH[v]||(labelH[v]=labels[v].offsetHeight),narrow=W<720;
@@ -318,7 +321,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   // Far away the zone badge is the aggregated sign; bubbles appear once people are big enough to read.
   const cam=ctx!.camera,pxPerM=vp.w*cam.zoom/(cam.right-cam.left);
   // The budget is spent only on workers inside this pass, so a close-up is not starved by people off screen.
-  const onScreen=pxPerM<BUBBLE_MIN_PX_PER_M?[]:reactionsAt(v,t,variantWorkers(v)).map(r=>({r,q:project(variantHead(r.actor_id,v)??new THREE.Vector3(NaN),vp)})).filter(x=>inside(x.q,sc));
+  const onScreen=pxPerM<BUBBLE_MIN_PX_PER_M||motion?.runSummary(t)?[]:reactionsAt(v,t,variantWorkers(v)).map(r=>({r,q:project(variantHead(r.actor_id,v)??new THREE.Vector3(NaN),vp)})).filter(x=>inside(x.q,sc));
   const shown=visibleReactions(onScreen.map(x=>x.r),v==='B'?Math.min(budget,2):budget,selectedActor),at=new Map(onScreen.map(x=>[x.r.actor_id,x.q]));
   bubbles[v].forEach((b,i)=>{
    const r=shown[i],q=r&&at.get(r.actor_id);
@@ -510,6 +513,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    inventorySnapshot:()=>inventory?.snapshot()??null,
    motionSnapshot:()=>motion?.snapshot()??null,
    shiftSummary:(v:Variant)=>motion?.summary(v,t)??null,
+   setRun:(run:Parameters<TwinShiftScene['setRun']>[0])=>{motion?.setRun(run);version++;draw();},
+   runSummary:()=>motion?.runSummary(t)??null,
    setShiftPlan:(plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null)=>{motion?.setPlan(plan,access);version++;draw();},
    shiftActor:(id:string)=>motion?.actorInfo(id)??null,
    shiftRoutes:()=>motion?.routeSummary()??null,

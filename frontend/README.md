@@ -6,7 +6,7 @@ TypeScript + Vite + Three.js. Склад 144 × 72 м: главная стран
 | Страница | Что это |
 |---|---|
 | `home-v3.html` | Главная, навигация по разделам |
-| `twin-v3.html` | Сравнение двух вариантов склада (A/B) |
+| `twin-v3.html` | Сравнение двух вариантов склада (A/B). `?run=<run_id>` — режим «Расчёт»: прогон V3-координатора из `/api/v3/coordinator-runs`, см. `docs/v3/p0-2-coordinator-run-asks.md` |
 | `warehouse-v3.html` | Склад V3 целиком |
 | `builder-v3.html` | Конструктор склада (`/api/v3/warehouses`) |
 | `scenario-v3.html`, `heavy-inbound-v3.html` | Сценарии склада, приёмка паллеты |
