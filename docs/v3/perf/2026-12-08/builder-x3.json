@@ -1,0 +1,50 @@
+{
+  "measured_at": "2026-12-08T14:08:42.746Z",
+  "tool": "frontend/tools/measure-fps-v3.mjs",
+  "url": "http://127.0.0.1:4173",
+  "device": {
+    "os": "Windows_NT 10.0.26300",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+    "logical_cpus": 12,
+    "memory_gb": 15.7,
+    "gpu": {
+      "vendor": "Google Inc. (Intel)",
+      "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x000046A3) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  },
+  "browser": {
+    "name": "Chrome (Playwright channel=chrome), headless",
+    "version": "158.0.8127.108",
+    "viewport": {
+      "width": 1366,
+      "height": 768
+    },
+    "device_scale_factor": 1,
+    "args": [
+      "--use-angle=d3d11",
+      "--ignore-gpu-blocklist",
+      "--enable-gpu-rasterization"
+    ]
+  },
+  "warmup_ms": 3000,
+  "scenario": {
+    "name": "builder-v3 warehouse perf-x3, continuous orbit drag",
+    "window_s": 60.005,
+    "frames": 7736,
+    "median_fps": 142.9,
+    "mean_fps": 128.9,
+    "p95_frame_ms": 13.9,
+    "p99_frame_ms": 14,
+    "max_frame_ms": 34.7,
+    "frames_over_33ms": 1,
+    "long_frames_50ms_at_s": []
+  },
+  "page_state": {
+    "status": "v2 · ошибок нет · sha 79261d85"
+  },
+  "page_errors": [],
+  "acceptance": {
+    "criterion": "median FPS >= 30 (P1-5)",
+    "pass": true
+  }
+}

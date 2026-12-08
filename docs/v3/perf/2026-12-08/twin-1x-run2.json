@@ -1,0 +1,89 @@
+{
+  "measured_at": "2026-12-08T14:02:53.697Z",
+  "tool": "frontend/tools/measure-fps-v3.mjs",
+  "url": "http://127.0.0.1:4173",
+  "device": {
+    "os": "Windows_NT 10.0.26300",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+    "logical_cpus": 12,
+    "memory_gb": 15.7,
+    "gpu": {
+      "vendor": "Google Inc. (Intel)",
+      "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x000046A3) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  },
+  "browser": {
+    "name": "Chrome (Playwright channel=chrome), headless",
+    "version": "158.0.8127.108",
+    "viewport": {
+      "width": 1366,
+      "height": 768
+    },
+    "device_scale_factor": 1,
+    "args": [
+      "--use-angle=d3d11",
+      "--ignore-gpu-blocklist",
+      "--enable-gpu-rasterization"
+    ]
+  },
+  "warmup_ms": 3000,
+  "scenario": {
+    "name": "twin-v3 A/B side by side, demo shift playing at 1x, overview camera",
+    "window_s": 60.01,
+    "frames": 3889,
+    "median_fps": 71.9,
+    "mean_fps": 64.8,
+    "p95_frame_ms": 22,
+    "p99_frame_ms": 34.7,
+    "max_frame_ms": 187.9,
+    "frames_over_33ms": 64,
+    "long_frames_50ms_at_s": [
+      [
+        10.8,
+        55
+      ],
+      [
+        11.1,
+        188
+      ],
+      [
+        17.3,
+        76
+      ],
+      [
+        37.5,
+        90
+      ]
+    ]
+  },
+  "page_state": {
+    "t": 62.8778,
+    "playing": true,
+    "mode": "side",
+    "effects": "full",
+    "source_kind": "visual_fixture",
+    "workers_per_copy": 72,
+    "perf": {
+      "passes": 2,
+      "rendered": 0,
+      "reprojected": 0,
+      "calls": 173,
+      "triangles": 84336,
+      "cpu_ms": 5.1,
+      "scene_ms": 3.8,
+      "dom_ms": 0.7,
+      "totals": {
+        "draws": 4062,
+        "scene_renders": 10,
+        "reprojected": 2
+      },
+      "pixelRatio": 1,
+      "shadows": false
+    }
+  },
+  "page_errors": [],
+  "acceptance": {
+    "criterion": "median FPS >= 30 (P1-5)",
+    "pass": true
+  }
+}

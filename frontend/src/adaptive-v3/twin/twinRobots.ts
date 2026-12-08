@@ -216,8 +216,12 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
   const pickers=shift.actors.filter(a=>a.cart);
   const drivers=shift.actors.filter(a=>a.vehicle!==null);
   const amrLane=createShiftAisles(bundle,plan,ROBOT_ASSUMPTIONS.amr.radius_m);
+  yield;
   const agvLane=createShiftAisles(bundle,plan,1.7);
+  yield;
   const crewLane=createShiftAisles(bundle,plan,.24);
+  // Yields split the build into idle-sized units; they never change the result.
+  yield;
   const armStations=packing.slice(0,2);
   const arms=armStations.map((station,index)=>({
     id:'ARM-0'+(index+1), position:[station.table_origin[0]+1.45,0,station.table_origin[2]-.85] as XYZ,
@@ -249,6 +253,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
       ??spots.slice().reverse().find(([x,z])=>crewLane.clear(x,z))??spots[0];
     return [actor.id,{end,x,z,dx:ux,dz:uz,handoffs:[] as number[]}];
   }));
+  yield;
   const stagingCrew=new Map<string,XYZ>();
   for(const actor of shift.actors.filter(a=>a.role==='receiver'||a.role==='shipper')){
     const p=actor.paths.B.points[0];
@@ -318,7 +323,9 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
   const obstacles=[...workingStations.values()].map(({x,z})=>({x,z,r:.30}))
     .concat([...stagingCrew.values()].map(([x,,z])=>({x,z,r:.28})));
   const rectangles=obstacles.map(({x,z,r})=>({min:[x-r,z-r] as [number,number],max:[x+r,z+r] as [number,number]}));
+  yield;
   const connectorAMR=createShiftAisles(bundle,plan,ROBOT_ASSUMPTIONS.amr.radius_m,rectangles);
+  yield;
   const connectorAGV=createShiftAisles(bundle,plan,1.5,rectangles);
 
   const bin=5,columns=32;
@@ -339,7 +346,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
       if(row)row.push(point);else grid.set(key,[point]);
     }
     people.push(grid);
-    if(i%48===47)yield;
+    yield;
   }
 
   // A circular scanner determines when the person enters the field. The lateral
@@ -446,7 +453,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
     return arms.some(arm=>(arm.position[0]-nx)**2+(arm.position[2]-nz)**2<(r+ROBOT_ASSUMPTIONS.arm.radius_m+.18)**2);
   }
 
-  function trip(robot:GroundRobot,it:Itinerary,start:number,task:RobotTask,readyForPickup:ReadonlyMap<string,number>):Run|null {
+  function* trip(robot:GroundRobot,it:Itinerary,start:number,task:RobotTask,readyForPickup:ReadonlyMap<string,number>):Generator<undefined,Run|null> {
     const {kind}=robot,spec=ROBOT_ASSUMPTIONS[kind],{path,stops,drop}=it;
     const p=scratch(),nextPose=scratch(),ticks:Tick[]=[];
     let d=0,hold=0,resume=0,stalled=0,stopIndex=0,loadedFrom=Infinity,loadedTo=Infinity,waitUntil=0,rewinds=0;
@@ -462,6 +469,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
       pose.z=points[a][2]+(points[b][2]-points[a][2])*fraction;
     };
     for(let i=start;i<LAST;i++){
+      if((i-start&127)===127)yield;
       position(d,p);
       if(d>=path.length){
         ticks.push({x:p.x,z:p.z,distance:d,phase:'waiting'});
@@ -566,6 +574,7 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
     let chosen:Run|undefined,best:GroundRobot|undefined;
     for(const robot of candidates.slice(0,tried)){
       const itineraryForRobot=itinerary(robot,actors);
+      yield;
       const inbound=itineraryForRobot.stops[0].at/ROBOT_ASSUMPTIONS[kind].speed_m_s;
       const first=Math.max(0,robot.ready,toTick(Math.max(job.release,release-inbound)));
       const minTicks=itineraryForRobot.path.length/ROBOT_ASSUMPTIONS[kind].speed_m_s/STEP;
@@ -577,7 +586,8 @@ export function* buildTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
       const earliest=robot.ready+(wantsCharge?chargeTicks:0);
       for(let start=Math.max(first,earliest);start<Math.min(first+205/STEP,(chosen?.finish??LAST)-minTicks);start+=10){
         if(kind==='amr'&&actor.zone===overflow.zone_id&&timeAt(start)>=overflow.at_s&&timeAt(start)<overflow.resolved_at_s)continue;
-        const run=trip(robot,itineraryForRobot,start,{...task,release_s:job.release},pickupRelease);
+        const run=yield* trip(robot,itineraryForRobot,start,{...task,release_s:job.release},pickupRelease);
+        yield;
         if(!run)continue;
         if(wantsCharge){run.battery=target;run.charging=true;}
         outcomes.set(robot.id,wantsCharge?'needs-charge':'later-finish');
@@ -744,15 +754,16 @@ export function createTwinRobotsAsync(bundle: WarehouseBundle, plan: WarehouseLa
 /** Drives a generator in idle slices so long precomputation never blocks drawing. */
 export function runInIdle<T>(steps:Generator<unknown,T>, signal?: AbortSignal):Promise<T> {
   const idle=typeof requestIdleCallback==='function'
-    ?(run:(budget:()=>number)=>void)=>requestIdleCallback(deadline=>run(()=>deadline.timeRemaining()),{timeout:120})
+    // A forced (timed-out) callback reports no idle time; it still gets a short fixed slice so
+    // the build finishes, but never long enough to drop a frame (P1-5 measured 250–860 ms stalls).
+    ?(run:(budget:()=>number)=>void)=>requestIdleCallback(deadline=>{const end=performance.now()+(deadline.didTimeout?4:deadline.timeRemaining());run(()=>end-performance.now());},{timeout:120})
     :(run:(budget:()=>number)=>void)=>setTimeout(()=>{const end=performance.now()+6;run(()=>end-performance.now());},0);
   return new Promise((resolve,reject)=>{
     const slice=(budget:()=>number)=>{
       if(signal?.aborted)return reject(new DOMException('Aborted','AbortError'));
       try{
-        // A forced (timed-out) idle callback reports no time left; still advance a few units.
-        let units=0;
-        do{const step=steps.next();if(step.done)return resolve(step.value);units++;}while(budget()>1||units<4);
+        // At least one unit per slice, then only while the time budget lasts; units must stay small.
+        do{const step=steps.next();if(step.done)return resolve(step.value);}while(budget()>0);
       }catch(error){return reject(error);}
       idle(slice);
     };
