@@ -10,6 +10,8 @@ test('the build ships the V3 pages', () => expect(pages.length).toBeGreaterThanO
 
 for (const name of pages) {
   test(`${name} opens without uncaught errors`, async ({ page }) => {
+    // CI draws with software WebGL (SwiftShader): the twin's first frames take seconds there, not milliseconds.
+    test.slow(!!process.env.CI, 'software WebGL on CI');
     const errors: string[] = [];
     page.on('pageerror', e => errors.push(String(e)));
     await page.goto(baseURL + '/' + name, { waitUntil: 'load' });

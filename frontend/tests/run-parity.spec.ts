@@ -65,7 +65,11 @@ test('twin «Расчёт» screen KPIs equal the backend snapshot: seek, speeds
  // Playback: pause wherever the clock lands and compare at that exact tick.
  for(const [speed,from,ms] of [[1,80,2500],[60,20,4000],[60,500,3000]] as const){
   await api('seek',from);await api('setSpeed',speed);await api('setPlaying',true);
-  await page.waitForTimeout(ms);await api('setPlaying',false);
+  // Each frame advances the clock by at most 0.1 s × speed; software WebGL on CI can go seconds without a
+  // frame, so wait for the clock to move rather than for wall time alone.
+  await page.waitForTimeout(ms);
+  await page.waitForFunction(f=>(window as any).__QOIMA_TWIN_V3__.snapshot().t>f,from,{timeout:60_000});
+  await api('setPlaying',false);
   const shot=await page.evaluate(SCREEN);
   expect(shot.t,`${speed}× playback advanced`).toBeGreaterThan(from);
   expect(shot.t,`${speed}× playback stayed inside the observed run`).toBeLessThanOrEqual(END_S);

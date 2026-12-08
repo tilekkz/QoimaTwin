@@ -54,7 +54,7 @@ export const VARIANT_TITLE:Record<Variant,string>={A:'Как сейчас',B:'П
 function skyTexture(){const c=document.createElement('canvas');c.width=2;c.height=256;const g=c.getContext('2d')!,gr=g.createLinearGradient(0,0,0,256);gr.addColorStop(0,'#F5F8F6');gr.addColorStop(1,'#D5E0DB');g.fillStyle=gr;g.fillRect(0,0,2,256);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;}
 
 export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,reducedMotion:()=>boolean){
- let ctx:{renderer:THREE.WebGLRenderer;scene:THREE.Scene;camera:THREE.OrthographicCamera}|null=null,ready=false,disposed=false;
+ let ctx:{renderer:THREE.WebGLRenderer;scene:THREE.Scene;camera:THREE.OrthographicCamera}|null=null,ready=false,warmed=false,disposed=false;
  let mode:Mode='side',split=.5,t=0,selected:string|null=null,moves:Move[]=[],focus:Partial<Record<Variant,Pose>>|null=null;
  let effects:Effects='full',budget=BUDGET_MAX,selectedActor:string|null=null,onBubble:(id:string,v:Variant)=>void=()=>{},onLabel:(v:Variant)=>void=()=>{};
  const spots:WorkerSpot[]=[],heads=new Map<string,THREE.Vector3>();
@@ -237,11 +237,33 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  function setMotion(next:TwinShiftScene){
   if(!ctx)throw Error('Warehouse scene is not ready');motion?.dispose();motion=next;
   ctx.scene.traverse(node=>{if(node instanceof THREE.Light){if(!motionLights.has(node))motionLights.set(node,node.layers.mask);node.layers.enable(1);}});
-  motion.setEffects(effects);motion.setAutomation(automation);motion.onRobotsReady(()=>{version++;draw();for(const f of robotsListeners)f();});version++;draw();
+  motion.setEffects(effects);motion.setAutomation(automation);
+  warmMotion(()=>{});motion.onRobotsReady(()=>warmMotion(()=>{for(const f of robotsListeners)f();}));version++;draw();
+ }
+ /** Resolves when every program the scene needs has linked. The first render of a material otherwise waits
+  *  for the link on the main thread: milliseconds on a GPU, seconds per program on software WebGL.
+  *  Same as renderer.compileAsync, which in r169 throws on a material that compile() left without a program. */
+ function warm(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera,shadows=false){
+  const was=renderer.shadowMap.enabled;renderer.shadowMap.enabled=shadows;
+  let pending:Set<THREE.Material>;try{pending=renderer.compile(scene,camera);}finally{renderer.shadowMap.enabled=was;}
+  return new Promise<void>(resolve=>{
+   const check=()=>{
+    for(const m of pending){const p=(renderer.properties.get(m) as {currentProgram?:{isReady():boolean}}).currentProgram;if(!p||p.isReady())pending.delete(m);}
+    if(pending.size)setTimeout(check,10);else resolve();
+   };
+   check();
+  });
+ }
+ // The motion layer (workers, carts, robots) stays off screen until its new materials have linked.
+ let motionWarm=false,motionWarmToken=0;
+ function warmMotion(then:()=>void){
+  if(!ctx)return then();
+  const token=++motionWarmToken;motionWarm=false;
+  warm(ctx.renderer,ctx.scene,ctx.camera,ctx.renderer.shadowMap.enabled).then(()=>{if(token!==motionWarmToken||disposed)return;motionWarm=true;version++;draw();then();},()=>{if(token===motionWarmToken){motionWarm=true;version++;draw();then();}});
  }
  let motionCalls=0,motionTriangles=0;
  function drawMotion(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera){
-  motionCalls=0;motionTriangles=0;if(!motion)return;
+  motionCalls=0;motionTriangles=0;if(!motion||!motionWarm)return;
   const background=scene.background,mask=camera.layers.mask,autoUpdate=scene.matrixWorldAutoUpdate;
   try{
    scene.background=null;camera.layers.set(1);
@@ -352,7 +374,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  let lensRender:(()=>void)|undefined;
  let lastDrawFrame=-1,deferredDraw=0;
  function draw(){
-  if(!ctx||!ready||disposed)return;
+  if(!ctx||!ready||!warmed||disposed)return;
   const frame=Number(document.timeline.currentTime??performance.now());
   if(frame===lastDrawFrame){if(!deferredDraw)deferredDraw=requestAnimationFrame(()=>{deferredDraw=0;if(Number(document.timeline.currentTime??performance.now())!==lastDrawFrame)draw();});return;}
   lastDrawFrame=frame;const {renderer,scene,camera}=ctx,[W,H]=canvasSize(renderer.domElement);if(!W||!H)return;
@@ -483,7 +505,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   }finally{[camera.left,camera.right,camera.top,camera.bottom]=base;camera.updateProjectionMatrix();apply('A');if(!layout)for(const h of hu)h.mesh.computeBoundingSphere();}
  }
  return {
-  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready)draw();else renderer.render(scene,camera);},
+  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready&&warmed)draw();else renderer.render(scene,camera);},
   capture(variant:Variant){if(ctx)capture(variant,ctx.scene);},
   setReady(){
    // Workers stand at their posts in this episode: read head points once and assign each to the zone under it.
@@ -491,9 +513,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
     const id=o.userData.semanticId,p=new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()),top=new THREE.Box3().setFromObject(o).max.y;
     heads.set(id,new THREE.Vector3(p.x,top+.55,p.z));
     const zone=[...zones].find(([,z])=>p.x>=z.min[0]&&p.x<=z.max[0]&&p.z>=z.min[1]&&p.z<=z.max[1])?.[0]??null;spots.push({actor_id:id,zone_id:zone});});
-   // Close-ups switch shadows on; compile those shader variants now (behind the loading screen), not mid-zoom.
-   if(ctx){const r=ctx.renderer,was=r.shadowMap.enabled;try{r.shadowMap.enabled=true;r.compile(ctx.scene,ctx.camera);}finally{r.shadowMap.enabled=was;}}
-   ready=true;draw();},
+   // Link the programs of the split view, and of the close-ups that switch shadows on, before the first real
+   // frame: compileAsync waits off the main thread, the plain scene keeps rendering meanwhile.
+   ready=true;if(!ctx){warmed=true;return;}
+   const r=ctx.renderer,go=()=>{if(disposed||warmed)return;warmed=true;version++;draw();};
+   Promise.all([warm(r,ctx.scene,ctx.camera,r.shadowMap.enabled),warm(r,ctx.scene,ctx.camera,true)]).then(go,go);},
   workers:variantWorkers,
   setLayoutPlan,installLayoutVariant:setLayoutPlan,
    setInventory,setMotion,
