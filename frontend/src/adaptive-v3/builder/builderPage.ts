@@ -5,6 +5,8 @@
  */
 import './builder.css';
 import {createBuilderScene,ROLE_COLOR,type Compiled,type CompiledSlot,type PickKind,type Spec} from './builderScene';
+import {readXlsx,writeXlsx} from './xlsx';
+import {specToSheets,sheetsToSpec,locateSpecMessage,SheetImportError} from './specSheets';
 
 type Item=Record<string,unknown>;
 type Meta={warehouse_id:string;name:string;head:number;parent:{warehouse_id:string;version:number}|null};
@@ -43,7 +45,7 @@ async function refreshList(selectId?:string){
 async function load(id:string){
  setStatus('Загружаем и пересчитываем…','busy');
  const [rec,c]=await Promise.all([api<{meta:Meta;spec:Spec}>(`/${id}`),api<Compiled>(`/${id}/compiled`)]);
- meta=rec.meta;spec=rec.spec;compiled=c;main.dataset.phase='ready';
+ meta=rec.meta;spec=rec.spec;compiled=c;main.dataset.phase='ready';$('bd-export').hidden=false;
  const u=new URL(location.href);u.searchParams.set('w',id);history.replaceState(null,'',u);
  scene.show(spec,c);if(selectedSlot&&!c.slots.some(s=>s.slot_id===selectedSlot))selectedSlot=null;scene.selectSlot(selectedSlot);
  renderSummary();renderIssues();renderItems();void renderVersions();
@@ -177,9 +179,28 @@ $('bd-create').addEventListener('submit',async e=>{
  e.preventDefault();const f=new FormData(e.target as HTMLFormElement),id=String(f.get('warehouse_id')),name=String(f.get('name')||id),base=String(f.get('base'));
  try{
   if(base==='fork'){if(!meta)throw Error('Сначала выберите склад, от которого делать вариант.');await api(`/${meta.warehouse_id}/variants`,{method:'POST',body:JSON.stringify({warehouse_id:id,name})});}
+  else if(base==='xlsx')await importXlsx(id,name,f.get('file') as File|null);
   else await api('',{method:'POST',body:JSON.stringify(base==='blank'?{warehouse_id:id,name,spec:blankSpec(id,name,+f.get('w')!,+f.get('l')!,+f.get('h')!)}:{warehouse_id:id,name,template:base})});
   $<HTMLDetailsElement>('bd-new').open=false;editing=null;await refreshList(id);
  }catch(err){setStatus((err as Error).message,'error');}
 });
+
+/* ---------- Excel exchange ---------- */
+// The workbook only carries the spec; the backend validates it and the compiler checks the geometry.
+async function importXlsx(id:string,name:string,file:File|null){
+ if(!file||!file.size)throw Error('Выберите файл .xlsx.');
+ let sheets;try{sheets=await readXlsx(new Uint8Array(await file.arrayBuffer()));}catch{throw Error('Файл не читается как .xlsx. Сохраните его в Excel как «Книга Excel (.xlsx)».');}
+ let parsed;
+ try{parsed=sheetsToSpec(sheets,id,name);}
+ catch(e){if(!(e instanceof SheetImportError))throw e;const p=e.problems;const lines=p.slice(0,12).map(x=>`${x.sheet}!${x.column}${x.row} — ${x.message}`);if(p.length>12)lines.push(`и ещё ${p.length-12}`);throw Error([`Ошибок в файле: ${p.length}`,...lines].join('\n'));}
+ try{await api('',{method:'POST',body:JSON.stringify({warehouse_id:id,name,spec:parsed.spec})});}
+ catch(e){throw Error(locateSpecMessage((e as Error).message,parsed.origin));}
+}
+function download(bytes:Uint8Array,filename:string){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes as BlobPart],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+$('bd-export').addEventListener('click',()=>{if(meta&&spec)download(writeXlsx(specToSheets(spec as unknown as Record<string,unknown>)),`${meta.warehouse_id}-v${meta.head}.xlsx`);});
+$('bd-xlsx-template').addEventListener('click',()=>{const f=new FormData($<HTMLFormElement>('bd-create'));download(writeXlsx(specToSheets(blankSpec('template','Шаблон',+f.get('w')!||60,+f.get('l')!||30,+f.get('h')!||8))),'qoima-sklad-shablon.xlsx');});
+$('bd-create').querySelector('select[name=base]')!.addEventListener('change',e=>{const v=(e.target as HTMLSelectElement).value;$('bd-file').hidden=v!=='xlsx';$('bd-create').querySelector<HTMLElement>('.bd-dims')!.hidden=v!=='blank';});
 select.addEventListener('change',()=>{editing=null;selectedSlot=null;$('bd-pick').hidden=true;load(select.value).catch(e=>setStatus((e as Error).message,'error'));});
 refreshList().catch(e=>{main.dataset.phase='error';setStatus((e as Error).message,'error');});

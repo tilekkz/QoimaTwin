@@ -8,7 +8,7 @@ TypeScript + Vite + Three.js. Склад 144 × 72 м: главная стран
 | `home-v3.html` | Главная, навигация по разделам |
 | `twin-v3.html` | Сравнение двух вариантов склада (A/B). `?run=<run_id>` — режим «Расчёт»: прогон V3-координатора из `/api/v3/coordinator-runs`, см. `docs/v3/p0-2-coordinator-run-asks.md` |
 | `warehouse-v3.html` | Склад V3 целиком |
-| `builder-v3.html` | Конструктор склада (`/api/v3/warehouses`) |
+| `builder-v3.html` | Конструктор склада (`/api/v3/warehouses`). Склад можно создать из Excel и выгрузить в Excel: лист на каждую коллекцию спецификации, строка 1 — ключи полей, углы в градусах (`src/adaptive-v3/builder/specSheets.ts`, тест `tests/builder-xlsx.spec.ts`). Кнопка «Шаблон Excel» скачивает пустую книгу с листом README |
 | `scenario-v3.html`, `heavy-inbound-v3.html` | Сценарии склада, приёмка паллеты |
 | `staff-v3.html`, `skills-v3.html` | Люди склада, навыки команды |
 | `stand-v3.html`, `motion-v3.html`, `long-motion-v3.html`, `original-cart-v3.html`, `native-pair-v3.html` | Стенды моделей и анимаций |

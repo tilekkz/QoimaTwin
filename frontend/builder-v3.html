@@ -14,14 +14,16 @@
         <select id="bd-select"></select>
       </div>
       <p id="bd-status" class="bd-status" role="status" aria-live="polite">Подключаемся к API…</p>
+      <button id="bd-export" type="button" class="bd-link" hidden>Скачать склад в Excel (.xlsx)</button>
       <details id="bd-new" class="bd-box">
         <summary>Новый склад или вариант</summary>
         <form id="bd-create" class="bd-form">
           <label>ID <input name="warehouse_id" required pattern="[a-z0-9][a-z0-9_\-]{0,63}" placeholder="almaty-01"/></label>
           <label>Название <input name="name" placeholder="Склад Алматы"/></label>
-          <label>Основа <select name="base"><option value="blank">Пустой зал</option><option value="qoima-144x72">Шаблон Qoima 144×72</option><option value="fork">Вариант текущего склада</option></select></label>
+          <label>Основа <select name="base"><option value="blank">Пустой зал</option><option value="qoima-144x72">Шаблон Qoima 144×72</option><option value="fork">Вариант текущего склада</option><option value="xlsx">Из Excel (.xlsx)</option></select></label>
+          <label id="bd-file" hidden>Файл Excel <input name="file" type="file" accept=".xlsx"/></label>
           <div class="bd-dims"><label>Ширина X, м <input name="w" type="number" min="1" step="0.5" value="60"/></label><label>Длина Z, м <input name="l" type="number" min="1" step="0.5" value="30"/></label><label>Высота, м <input name="h" type="number" min="1" step="0.1" value="8"/></label></div>
-          <button type="submit">Создать</button>
+          <div class="bd-actions"><button type="submit">Создать</button><button id="bd-xlsx-template" type="button" class="bd-link">Шаблон Excel</button></div>
         </form>
       </details>
       <section id="bd-summary" class="bd-summary" aria-label="Расчёт"></section>
