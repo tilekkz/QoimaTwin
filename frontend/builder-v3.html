@@ -20,8 +20,14 @@
         <form id="bd-create" class="bd-form">
           <label>ID <input name="warehouse_id" required pattern="[a-z0-9][a-z0-9_\-]{0,63}" placeholder="almaty-01"/></label>
           <label>Название <input name="name" placeholder="Склад Алматы"/></label>
-          <label>Основа <select name="base"><option value="blank">Пустой зал</option><option value="qoima-144x72">Шаблон Qoima 144×72</option><option value="fork">Вариант текущего склада</option><option value="xlsx">Из Excel (.xlsx)</option></select></label>
-          <label id="bd-file" hidden>Файл Excel <input name="file" type="file" accept=".xlsx"/></label>
+          <label>Основа <select name="base"><option value="blank">Пустой зал</option><option value="qoima-144x72">Шаблон Qoima 144×72</option><option value="fork">Вариант текущего склада</option><option value="xlsx">Из Excel (.xlsx)</option><option value="dxf">Из чертежа DXF (.dxf)</option></select></label>
+          <label id="bd-file" hidden><span id="bd-file-label">Файл Excel</span> <input name="file" type="file" accept=".xlsx"/></label>
+          <div id="bd-dxf" class="bd-dxf" hidden>
+            <div class="bd-dxf-row"><label>Единицы чертежа <select id="bd-dxf-units"><option value="0.001">мм</option><option value="0.01">см</option><option value="1">м</option><option value="0.0254">дюймы</option><option value="0.3048">футы</option></select></label><label>Высота зала, м <input id="bd-dxf-h" type="number" min="1" step="0.1" value="8"/></label></div>
+            <p id="bd-dxf-units-note" class="bd-dxf-note"></p>
+            <div id="bd-dxf-layers" class="bd-dxf-layers" aria-label="Слои чертежа"></div>
+            <p id="bd-dxf-report" class="bd-dxf-report" role="status" aria-live="polite"></p>
+          </div>
           <div class="bd-dims"><label>Ширина X, м <input name="w" type="number" min="1" step="0.5" value="60"/></label><label>Длина Z, м <input name="l" type="number" min="1" step="0.5" value="30"/></label><label>Высота, м <input name="h" type="number" min="1" step="0.1" value="8"/></label></div>
           <div class="bd-actions"><button type="submit">Создать</button><button id="bd-xlsx-template" type="button" class="bd-link">Шаблон Excel</button></div>
         </form>

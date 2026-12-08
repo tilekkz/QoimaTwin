@@ -7,6 +7,7 @@ import './builder.css';
 import {createBuilderScene,ROLE_COLOR,type Compiled,type CompiledSlot,type PickKind,type Spec} from './builderScene';
 import {readXlsx,writeXlsx} from './xlsx';
 import {specToSheets,sheetsToSpec,locateSpecMessage,SheetImportError} from './specSheets';
+import {parseDxf,dxfToSpec,guessRole,layerStats,unitsFor,ZONE_KINDS,type ParsedDxf,type Role,type DxfOptions} from './dxf';
 
 type Item=Record<string,unknown>;
 type Meta={warehouse_id:string;name:string;head:number;parent:{warehouse_id:string;version:number}|null};
@@ -180,6 +181,7 @@ $('bd-create').addEventListener('submit',async e=>{
  try{
   if(base==='fork'){if(!meta)throw Error('Сначала выберите склад, от которого делать вариант.');await api(`/${meta.warehouse_id}/variants`,{method:'POST',body:JSON.stringify({warehouse_id:id,name})});}
   else if(base==='xlsx')await importXlsx(id,name,f.get('file') as File|null);
+  else if(base==='dxf'){if(!dxf)throw Error('Выберите файл .dxf.');await api('',{method:'POST',body:JSON.stringify({warehouse_id:id,name,spec:dxfToSpec(dxf.shapes,dxfOptions(id,name)).spec})});}
   else await api('',{method:'POST',body:JSON.stringify(base==='blank'?{warehouse_id:id,name,spec:blankSpec(id,name,+f.get('w')!,+f.get('l')!,+f.get('h')!)}:{warehouse_id:id,name,template:base})});
   $<HTMLDetailsElement>('bd-new').open=false;editing=null;await refreshList(id);
  }catch(err){setStatus((err as Error).message,'error');}
@@ -201,6 +203,49 @@ function download(bytes:Uint8Array,filename:string){
 }
 $('bd-export').addEventListener('click',()=>{if(meta&&spec)download(writeXlsx(specToSheets(spec as unknown as Record<string,unknown>)),`${meta.warehouse_id}-v${meta.head}.xlsx`);});
 $('bd-xlsx-template').addEventListener('click',()=>{const f=new FormData($<HTMLFormElement>('bd-create'));download(writeXlsx(specToSheets(blankSpec('template','Шаблон',+f.get('w')!||60,+f.get('l')!||30,+f.get('h')!||8))),'qoima-sklad-shablon.xlsx');});
-$('bd-create').querySelector('select[name=base]')!.addEventListener('change',e=>{const v=(e.target as HTMLSelectElement).value;$('bd-file').hidden=v!=='xlsx';$('bd-create').querySelector<HTMLElement>('.bd-dims')!.hidden=v!=='blank';});
+const fileInput=$('bd-create').querySelector<HTMLInputElement>('input[name=file]')!,baseSel=$('bd-create').querySelector<HTMLSelectElement>('select[name=base]')!;
+baseSel.addEventListener('change',()=>{
+ const v=baseSel.value;$('bd-file').hidden=v!=='xlsx'&&v!=='dxf';$('bd-create').querySelector<HTMLElement>('.bd-dims')!.hidden=v!=='blank';
+ fileInput.accept=v==='dxf'?'.dxf':'.xlsx';$('bd-file-label').textContent=v==='dxf'?'Чертёж DXF':'Файл Excel';
+ if(fileInput.files?.length&&!fileInput.files[0].name.toLowerCase().endsWith(fileInput.accept))fileInput.value='';
+ dxf=null;$('bd-dxf').hidden=true;if(v==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);
+});
+fileInput.addEventListener('change',()=>{dxf=null;$('bd-dxf').hidden=true;if(baseSel.value==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);});
+
+/* ---------- DXF floor plan ---------- */
+// The drawing gives geometry only; rack types (decks, cells, payload) come from the open warehouse.
+const ZONE_RU:Record<string,string>={storage:'хранение',reserve:'резерв',inbound:'приёмка',outbound:'отгрузка',packing:'упаковка',buffer:'буфер',charging:'зарядка',office:'офис',aisle:'проход',other:'другое'};
+const ROLES:[Role,string][]=[['ignore','Не использовать'],['building','Контур здания'],['racks','Стеллажи'],['port:inbound','Ворота приёмки'],['port:outbound','Ворота отгрузки'],...ZONE_KINDS.map(k=>[`zone:${k}`,`Зона: ${ZONE_RU[k]}`] as [Role,string])];
+let dxf:ParsedDxf|null=null;
+function dxfOptions(specId:string,name:string):DxfOptions{
+ const roles=Object.fromEntries([...$('bd-dxf-layers').querySelectorAll<HTMLSelectElement>('select')].map(s=>[s.dataset.layer!,s.value as Role]));
+ return {roles,metresPerUnit:+$<HTMLSelectElement>('bd-dxf-units').value,clearHeightM:+$<HTMLInputElement>('bd-dxf-h').value||8,rackTypes:(spec?.rack_types??{}) as DxfOptions['rackTypes'],specId,name};
+}
+async function loadDxf(file:File){
+ try{dxf=parseDxf(new Uint8Array(await file.arrayBuffer()));}
+ catch(e){dxf=null;setStatus((e as Error).message==='DXF_BINARY'?'Чертёж сохранён как двоичный DXF. Сохраните его как DXF (ASCII).':'Файл не читается как DXF. Сохраните чертёж как DXF (ASCII); DWG сначала переведите в DXF.','error');return;}
+ const u=unitsFor(dxf),units=$<HTMLSelectElement>('bd-dxf-units');units.value=String(u.metresPerUnit);
+ if(units.value!==String(u.metresPerUnit))units.add(new Option(`${u.metresPerUnit} м на единицу`,String(u.metresPerUnit),true,true));
+ $('bd-dxf-units-note').textContent=u.guessed?'Единицы в файле не указаны — выбраны по размеру чертежа, проверьте.':'Единицы взяты из файла.';
+ $('bd-dxf-layers').innerHTML=layerStats(dxf.shapes).map(([layer,s])=>{const g=guessRole(layer);
+  return `<label class="bd-dxf-layer"><span title="${esc(layer)}">${esc(layer)}</span><span>${s.shapes}</span><select data-layer="${esc(layer)}">${ROLES.map(([r,t])=>`<option value="${r}"${r===g?' selected':''}>${t}</option>`).join('')}</select></label>`;}).join('')||'<p class="bd-dxf-note">В чертеже нет линий и полилиний.</p>';
+ $('bd-dxf').hidden=false;dxfPreview();
+}
+function dxfPreview(){
+ if(!dxf)return;
+ const out:string[]=[],types=Object.keys(spec?.rack_types??{});
+ out.push(types.length?`Типы стеллажей — из склада «${meta?.name??''}»: ${types.join(', ')}.`:'Откройте склад с типами стеллажей (например, шаблон Qoima): по чертежу их размеры не узнать.');
+ try{
+  const {spec:s,report:r}=dxfToSpec(dxf.shapes,dxfOptions('preview','preview')),racks=Object.entries(r.racks);
+  out.push(`Зал ${num(s.building.width_x_m,2)} × ${num(s.building.length_z_m,2)} м.`,`Стеллажи: ${racks.length?racks.map(([t,n])=>`${t} ${n}`).join(', '):'не найдены'}.`);
+  if(r.unmatched.length)out.push(`Не подошли к типам: ${r.unmatched.map(u=>`${num(u.w,2)}×${num(u.d,2)} м — ${u.count}`).join(', ')}.`);
+  if(r.notRectangles)out.push(`На слоях стеллажей не прямоугольники: ${r.notRectangles}.`);
+  out.push(`Зон: ${r.zones}, ворот: ${r.ports}.`);
+  const skipped=Object.entries(dxf.skipped);if(skipped.length)out.push(`Не используются: ${skipped.map(([t,n])=>`${t} ${n}`).join(', ')}.`);
+  out.push(...r.notes);
+ }catch(e){out.push((e as Error).message);}
+ $('bd-dxf-report').textContent=out.join('\n');
+}
+$('bd-dxf').addEventListener('change',dxfPreview);$('bd-dxf').addEventListener('input',dxfPreview);
 select.addEventListener('change',()=>{editing=null;selectedSlot=null;$('bd-pick').hidden=true;load(select.value).catch(e=>setStatus((e as Error).message,'error'));});
 refreshList().catch(e=>{main.dataset.phase='error';setStatus((e as Error).message,'error');});
