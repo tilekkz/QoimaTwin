@@ -44,7 +44,7 @@ async function seekThroughUI(page: Page, time: number) {
   await renderedFrames(page);
 }
 
-test('v2 overview renders the complete local registry with one canvas and mute', async ({ page, context }, testInfo) => {
+test('v2 overview renders the complete local registry with one canvas and mute @gpu', async ({ page, context }, testInfo) => {
   const { errors, models } = await openWarehouse(page, context), current = await state(page);
   expect(current.layoutVersion).toBe('qoima-72x48-v2');
   expect(current.counts).toMatchObject({ racks: 288, slots: 864, occupied: 600, actors: 24, vehicles: 2, packs: 6, conveyorCells: 179, skuCount: 200 });
