@@ -5,6 +5,7 @@
  * The full-screen compare page has its own floating version of the same menu.
  */
 import './shell.css';
+import {mountSourceBadge} from './sourceBadge';
 
 export const SECTIONS=[
  {href:'home-v3.html',label:'Старт',hint:'Идея и выбор демонстрации'},
@@ -37,6 +38,7 @@ function mount(){
    <button class="qs-more glass" type="button" aria-expanded="false" aria-controls="qs-menu" aria-label="Разделы">${MENU}</button></div>
   <nav id="qs-menu" class="qs-menu glass" aria-label="Разделы" data-open="false" inert>${SECTIONS.map(s=>`<a href="${s.href}"${s.href===page?' aria-current="page"':''}><b>${s.label}</b><span>${s.hint}</span></a>`).join('')}${extras.length?`<div class="qs-menu-context">${extras.map(a=>`<a href="${esc(a.getAttribute('href')!)}"><b>${esc(a.textContent!.trim())}</b></a>`).join('')}</div>`:''}</nav>`;
  if(old)old.replaceWith(bar);else document.body.prepend(bar);
+ mountSourceBadge(bar.querySelector('.qs-right')!);
  const more=bar.querySelector<HTMLButtonElement>('.qs-more')!,menu=bar.querySelector<HTMLElement>('#qs-menu')!;
  const setOpen=(open:boolean,restoreFocus=false)=>{if(!open&&restoreFocus&&menu.contains(document.activeElement))more.focus();menu.dataset.open=String(open);menu.toggleAttribute('inert',!open);more.setAttribute('aria-expanded',String(open));};
  more.addEventListener('click',()=>setOpen(menu.dataset.open!=='true'));

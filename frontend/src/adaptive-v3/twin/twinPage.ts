@@ -423,8 +423,8 @@ async function loadRun(tw:NonNullable<typeof twin>,data:{layout:Parameters<typeo
 }
 function renderRun(){
  const s=twin?.runSummary();
- if(runState==='error'){$('#tw-shift-title').textContent='Демонстрация · расчёт не загружен';$('#tw-source-chip').textContent='Демо-сценарий';$('#tw-shift-note').textContent=`Прогон ${runId!.slice(0,8)}: ${runError}. Показана демонстрационная смена, это не расчёт.`;return false;}
- $('#tw-shift-title').textContent=`Расчёт · прогон ${runId!.slice(0,8)}`;$('#tw-shift-title').title=runId!;$('#tw-source-chip').textContent='Расчёт';
+ if(runState==='error'){$('#tw-shift-title').textContent='Демонстрация · расчёт не загружен';$('#tw-source-chip').textContent='Демо-сценарий';$('#tw-source-chip').parentElement!.dataset.qoimaSource='demo';$('#tw-shift-note').textContent=`Прогон ${runId!.slice(0,8)}: ${runError}. Показана демонстрационная смена, это не расчёт.`;return false;}
+ $('#tw-shift-title').textContent=`Расчёт · прогон ${runId!.slice(0,8)}`;$('#tw-shift-title').title=runId!;$('#tw-source-chip').textContent='Расчёт';$('#tw-source-chip').parentElement!.dataset.qoimaSource='run';
  $('#tw-shift-note').textContent='Источник: журнал событий V3-координатора. Позиции и счётчики взяты из расчёта; копия B в этом режиме не считается.';
  if(runState!=='ready'||!s){$('#tw-shift').dataset.state='loading';$('#tw-shift-status').textContent='Загружаем прогон расчёта…';$('#tw-shift-A').textContent='';$('#tw-shift-B').textContent='';return true;}
  $('#tw-shift').dataset.state='ready';$('#tw-robots-status').hidden=true;$('#tw-now').hidden=true;

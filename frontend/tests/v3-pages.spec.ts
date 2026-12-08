@@ -16,5 +16,12 @@ for (const name of pages) {
     await expect(page.locator('canvas, main').first()).toBeVisible({ timeout: 20_000 });
     await page.waitForTimeout(1500);
     expect(errors).toEqual([]);
+    // Every screen says where its numbers come from (P0-2): one visible badge matching the page's declaration.
+    const declared = await page.locator('meta[name="qoima-data-source"]').getAttribute('content');
+    expect(['demo', 'design', 'run']).toContain(declared);
+    const badge = page.locator('[data-qoima-source]');
+    await expect(badge).toHaveCount(1);
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveAttribute('data-qoima-source', declared!);
   });
 }
