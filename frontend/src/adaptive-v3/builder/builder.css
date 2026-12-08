@@ -60,3 +60,12 @@ body{margin:0;overflow:hidden}
 .bd-pick dt{color:var(--muted,#63726E)}.bd-pick dd{margin:0;font-variant-numeric:tabular-nums}
 .bd-bad{color:#C2363B}
 .bd:not([data-phase=ready]) .bd-editor,.bd:not([data-phase=ready]) .bd-items{visibility:hidden}
+.bd-issues details{background:#fff;border:1px solid var(--hair,rgba(28,42,40,.1));border-radius:9px;padding:6px 9px}
+.bd-issues li[data-sev=error] details{border-left:3px solid #E5484D}
+.bd-issues li[data-sev=warning] details{border-left:3px solid #E5A00D}
+.bd-issues summary{cursor:pointer;font-size:12px}
+.bd-issues summary small{display:block;color:var(--muted,#63726E);font-size:11px}
+.bd-issue-ids{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.bd .bd-issue-ids button{all:unset;cursor:pointer;font:11px ui-monospace,Consolas,monospace;padding:2px 6px;border-radius:6px;background:rgba(28,42,40,.06)}
+.bd .bd-issue-ids button:focus-visible{outline:2px solid var(--accent,#0E8076)}
+.bd-issue-ids span{font-size:11px;color:var(--muted,#63726E)}

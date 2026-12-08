@@ -6,6 +6,9 @@
  */
 import * as THREE from 'three';
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {GLB,fetchVerifiedGlb} from '../twin/twinRobotsScene';
+import bindings from '../warehouseAssetBindings.json';
 
 type XZ=[number,number];
 type Box={min:[number,number,number];max:[number,number,number]};
@@ -26,6 +29,9 @@ const ZONE_COLOR:Record<string,string>={storage:'#7FA79C',reserve:'#C9A55C',inbo
 export const ROLE_COLOR:Record<string,string>={picker:'#0E8076',packer:'#9A7FC9',receiver:'#2F7FD1',shipper:'#E07A3F',driver:'#C9A55C',supervisor:'#1C2A28',other:'#63726E'};
 const SLOT={empty:new THREE.Color('#CBD5D1'),reserve:new THREE.Color('#DCCFAE'),stock:new THREE.Color('#0E8076'),light:new THREE.Color('#8FD6CA'),blocked:new THREE.Color('#E5484D'),selected:new THREE.Color('#F2B705')};
 export const MARKER_PITCH_M=1.2;
+/** Accepted, hash-pinned models for staff and equipment kinds; other kinds keep a plain box. */
+const MODELS:Record<string,{id:string;sha256:string}>={staff:{id:'worker-base',sha256:bindings['worker-base'].sha256},forklift:{id:'forklift',sha256:bindings.forklift.sha256},
+ amr:GLB.amr,agv:GLB.agv,arm:GLB.arm,drone:GLB.drone,charger:GLB.dock};
 
 /** Deterministic marker spots inside a zone rectangle: row-major grid from the zone's min corner, MARKER_PITCH_M apart. */
 export function markerSpots(rect:{min:XZ;max:XZ},n:number):XZ[]{
@@ -37,17 +43,28 @@ export function markerSpots(rect:{min:XZ;max:XZ},n:number):XZ[]{
 export function createBuilderScene(host:HTMLElement,onPick:(kind:PickKind,id:string)=>void){
  const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.append(renderer.domElement);
  const scene=new THREE.Scene();scene.background=new THREE.Color('#E9EFEC');
- const camera=new THREE.PerspectiveCamera(40,1,.1,4000),controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.maxPolarAngle=Math.PI*.49;
+ const camera=new THREE.PerspectiveCamera(40,1,.1,4000),controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.zoomToCursor=true;controls.maxPolarAngle=Math.PI*.49;
  scene.add(new THREE.HemisphereLight('#ffffff','#9fb0aa',2.2));const sun=new THREE.DirectionalLight('#ffffff',1.6);sun.position.set(.4,1,.25);scene.add(sun);
  let group=new THREE.Group(),slotMesh:THREE.InstancedMesh|null=null,slots:CompiledSlot[]=[],flagged=new Set<string>(),selectedSlot:string|null=null,fitted='';
  const pickables:THREE.Object3D[]=[];scene.add(group);
+ const loader=new GLTFLoader(),models=new Map<string,THREE.Object3D|'loading'|'failed'>(),shared=new Set<unknown>();let last:[Spec,Compiled]|null=null;
+ /** Clone of a loaded model standing on the floor and centred on its own footprint; null until it has loaded (or if it failed). */
+ function model(key:string){
+  const m=models.get(key);if(m instanceof THREE.Object3D)return m.clone();
+  if(!m&&MODELS[key]){models.set(key,'loading');fetchVerifiedGlb(MODELS[key].id,MODELS[key].sha256,loader).then(asset=>{
+   const b=new THREE.Box3().setFromObject(asset),c=b.getCenter(new THREE.Vector3());asset.position.set(-c.x,-b.min.y,-c.z);const g=new THREE.Group();g.add(asset);
+   g.traverse(o=>{const mesh=o as THREE.Mesh;if(mesh.isMesh){shared.add(mesh.geometry);[mesh.material].flat().forEach(x=>shared.add(x));}});
+   models.set(key,g);if(last)show(...last);
+  }).catch(e=>{models.set(key,'failed');console.warn('builder model',key,e);});}
+  return null;
+ }
  let frame=0;const draw=()=>{frame=0;if(controls.update())request();renderer.render(scene,camera);};
  function request(){if(!frame)frame=requestAnimationFrame(draw);}
  controls.addEventListener('change',request);
  const resize=()=>{const w=host.clientWidth||1,h=host.clientHeight||1;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();request();};
  const ro=new ResizeObserver(resize);ro.observe(host);
 
- function release(g:THREE.Object3D){g.traverse(o=>{const m=o as THREE.Mesh;m.geometry?.dispose();const mat=m.material;(Array.isArray(mat)?mat:mat?[mat]:[]).forEach(x=>x.dispose());});}
+ function release(g:THREE.Object3D){g.traverse(o=>{const m=o as THREE.Mesh;if(m.geometry&&!shared.has(m.geometry))m.geometry.dispose();const mat=m.material;(Array.isArray(mat)?mat:mat?[mat]:[]).forEach(x=>{if(!shared.has(x))x.dispose();});});}
  function slotColor(s:CompiledSlot){
   if(s.slot_id===selectedSlot)return SLOT.selected;
   if(s.reachable===false||flagged.has(s.slot_id))return SLOT.blocked;
@@ -77,15 +94,26 @@ export function createBuilderScene(host:HTMLElement,onPick:(kind:PickKind,id:str
   slotMesh.userData={kind:'slot'};pickables.push(slotMesh);group.add(slotMesh);
  }
  function addPeople(spec:Spec){
-  const zones=new Map(spec.zones.map(z=>[z.zone_id,z])),byZone=new Map<string,{kind:'staff'|'equipment';id:string;color:string;size:[number,number,number]}[]>();
-  const put=(zid:string,v:{kind:'staff'|'equipment';id:string;color:string;size:[number,number,number]})=>{const l=byZone.get(zid)??[];l.push(v);byZone.set(zid,l);};
-  for(const s of spec.staff)put(s.home_zone,{kind:'staff',id:s.actor_id,color:ROLE_COLOR[s.role]??ROLE_COLOR.other,size:[.45,1.7,.45]});
-  for(const e of spec.equipment)put(e.home_zone,{kind:'equipment',id:e.equipment_id,color:'#4A5754',size:[.9,1.1,.9]});
-  for(const [zid,list] of byZone){const z=zones.get(zid);if(!z)continue;markerSpots(z.rect,list.length).forEach((at,i)=>group.add(tag(boxAt(at,0,list[i].size,0,list[i].color),list[i].kind,list[i].id)));}
+  type Marker={kind:'staff'|'equipment';key:string;id:string;color:string;size:[number,number,number]};
+  const zones=new Map(spec.zones.map(z=>[z.zone_id,z])),byZone=new Map<string,Marker[]>();
+  const put=(zid:string,v:Marker)=>{const l=byZone.get(zid)??[];l.push(v);byZone.set(zid,l);};
+  for(const s of spec.staff)put(s.home_zone,{kind:'staff',key:'staff',id:s.actor_id,color:ROLE_COLOR[s.role]??ROLE_COLOR.other,size:[.45,1.7,.45]});
+  for(const e of spec.equipment)put(e.home_zone,{kind:'equipment',key:e.kind,id:e.equipment_id,color:'#4A5754',size:[.9,1.1,.9]});
+  for(const [zid,list] of byZone){
+   const z=zones.get(zid);if(!z)continue;
+   // Equipment is larger than people: give it a wider pitch so models do not overlap.
+   const pitch=list.some(m=>m.kind==='equipment')?2.6:1;
+   markerSpots({min:z.rect.min,max:[z.rect.min[0]+(z.rect.max[0]-z.rect.min[0])/pitch,z.rect.max[1]]},list.length).forEach((p,i)=>{
+    const m=list[i],at:XZ=[z.rect.min[0]+(p[0]-z.rect.min[0])*pitch,z.rect.min[1]+(p[1]-z.rect.min[1])*pitch],obj=model(m.key);
+    if(!obj){group.add(tag(boxAt(at,0,m.size,0,m.color),m.kind,m.id));return;}
+    obj.position.set(at[0],0,at[1]);group.add(tag(obj,m.kind,m.id));
+    if(m.kind==='staff'){const disc=new THREE.Mesh(new THREE.CircleGeometry(.36,24),new THREE.MeshBasicMaterial({color:m.color}));disc.rotation.x=-Math.PI/2;disc.position.set(at[0],.006,at[1]);group.add(tag(disc,m.kind,m.id));}
+   });
+  }
  }
 
  function show(spec:Spec,c:Compiled){
-  scene.remove(group);release(group);group=new THREE.Group();scene.add(group);pickables.length=0;
+  last=[spec,c];scene.remove(group);release(group);group=new THREE.Group();scene.add(group);pickables.length=0;
   const {width_x_m:W,length_z_m:L,clear_height_m:H}=spec.building;
   const floor=new THREE.Mesh(new THREE.PlaneGeometry(W,L),new THREE.MeshStandardMaterial({color:'#F5F8F6',roughness:1}));floor.rotation.x=-Math.PI/2;floor.position.set(W/2,0,L/2);group.add(floor);
   group.add(frameLines([{poly:[[0,0],[W,0],[W,L],[0,L]],top:H}],'#9AAAA5'));
@@ -114,9 +142,10 @@ export function createBuilderScene(host:HTMLElement,onPick:(kind:PickKind,id:str
  renderer.domElement.addEventListener('pointerup',e=>{
   if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>4)return;const r=renderer.domElement.getBoundingClientRect();
   ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(ndc,camera);
-  const hits=ray.intersectObjects(pickables,false),rank=(k:string)=>k==='zone'?2:k==='module'?1:0;
-  const hit=hits.sort((a,b)=>rank(a.object.userData.kind)-rank(b.object.userData.kind)||a.distance-b.distance)[0];if(!hit)return;
-  const {kind,id}=hit.object.userData as {kind:PickKind;id?:string};
+  const owner=(o:THREE.Object3D)=>{for(let p:THREE.Object3D|null=o;p;p=p.parent)if(p.userData.kind)return p;return o;};
+  const hits=ray.intersectObjects(pickables,true).map(h=>({h,o:owner(h.object)})),rank=(k:string)=>k==='zone'?2:k==='module'?1:0;
+  const best=hits.sort((a,b)=>rank(a.o.userData.kind)-rank(b.o.userData.kind)||a.h.distance-b.h.distance)[0];if(!best)return;
+  const hit=best.h,{kind,id}=best.o.userData as {kind:PickKind;id?:string};
   onPick(kind,kind==='slot'?slots[hit.instanceId!].slot_id:id!);
  });
  return{

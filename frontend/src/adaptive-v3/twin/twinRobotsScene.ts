@@ -12,7 +12,7 @@ type Kind=RobotKind|'dock';
 // Accepted Blender assets (tools/blender/v3/build_robot_*.py, checked by check_robot_asset.py).
 // The hash pins the exact accepted file; offset moves the asset origin onto the runtime pose.
 // Anchor numbers below are copied from each asset's stats.json.
-const GLB:Record<Kind,{id:string;sha256:string;offset:XYZ}>={
+export const GLB:Record<Kind,{id:string;sha256:string;offset:XYZ}>={
   amr:{id:'robot-amr',sha256:'7553bf868b365bae7646fdae7947f9c7bbb701e142b9b32c8a3a6391ac9a095d',offset:[0,0,0]},
   agv:{id:'robot-forklift',sha256:'e7d88a7e818560add7149421a024862534c29269ecdbc9713c01e2640a468b42',offset:[0,0,0]},
   // base_mount sits at z=-0.57925 in the asset; the runtime arm pose is its base.
@@ -81,15 +81,17 @@ function articulate(scene:THREE.Object3D) {
   return {joints,pieces:[...pieces].map(([joint,list])=>({joint,geometry:painted(list)}))};
 }
 
-async function fetchAsset(kind:Kind,loader:GLTFLoader,signal:AbortSignal) {
-  const {id,sha256}=GLB[kind], base=import.meta.env.BASE_URL+'models/v3/';
+/** Loads models/v3/<id>.glb only if its bytes hash to the accepted sha256. */
+export async function fetchVerifiedGlb(id:string,sha256:string,loader:GLTFLoader,signal?:AbortSignal) {
+  const base=import.meta.env.BASE_URL+'models/v3/';
   const response=await fetch(base+id+'.glb',{signal});
-  if(!response.ok)throw Error('robot model '+id+' unavailable');
+  if(!response.ok)throw Error('model '+id+' unavailable');
   const bytes=await response.arrayBuffer();
   const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(digest!==sha256)throw Error('robot model '+id+' differs from the accepted file');
+  if(digest!==sha256)throw Error('model '+id+' differs from the accepted file');
   return (await loader.parseAsync(bytes,base)).scene;
 }
+const fetchAsset=(kind:Kind,loader:GLTFLoader,signal:AbortSignal)=>fetchVerifiedGlb(GLB[kind].id,GLB[kind].sha256,loader,signal);
 
 function disposeScene(scene:THREE.Object3D) {
   scene.traverse(n=>{if(n instanceof THREE.Mesh){n.geometry.dispose();for(const m of [n.material].flat())m.dispose();}});

@@ -59,7 +59,7 @@ async function mutate(run:()=>Promise<unknown>,okText:string){
 function renderSummary(){
  const v=compiled!.volume,b=spec!.building,fill=v.all.fill_ratio;
  const roles=Object.entries(spec!.staff.reduce<Record<string,number>>((a,s)=>(a[s.role]=(a[s.role]??0)+1,a),{})).map(([r,n])=>`<span class="bd-chip" style="--c:${ROLE_COLOR[r]??'#63726E'}">${esc(ROLE_RU[r]??r)} ${n}</span>`).join('');
- $('bd-summary').innerHTML=`<h1>${esc(spec!.name)}</h1>
+ $('bd-summary').innerHTML=`<h1>${esc(meta!.name)}</h1>
  <dl class="bd-kpis">
   <div><dt>Зал</dt><dd>${num(b.width_x_m)}×${num(b.length_z_m)}×${num(b.clear_height_m)} м</dd></div>
   <div><dt>Площадь · объём зала</dt><dd>${num(v.floor_area_m2,0)} м² · ${num(v.gross_volume_m3,0)} м³</dd></div>
@@ -75,7 +75,10 @@ function renderSummary(){
 function renderIssues(){
  const issues=compiled!.issues,errors=issues.filter(i=>i.severity==='error').length;
  $('bd-issue-count').textContent=issues.length?`${errors} ошиб. · ${issues.length-errors} предупр.`:'— всё в порядке';
- $('bd-issues').innerHTML=issues.slice(0,200).map((i,n)=>`<li data-sev="${i.severity}"><button type="button" data-n="${n}"><b>${esc(CODE_RU[i.code]??i.code)}</b><span>${esc(i.entity)}</span><small>${esc(i.message)}</small></button></li>`).join('')+(issues.length>200?`<li class="bd-empty">и ещё ${issues.length-200}</li>`:'');
+ // One group per issue code (errors first, the compiler's order): a count, then up to 60 entities to jump to.
+ const groups=new Map<string,number[]>();issues.forEach((i,n)=>{const g=groups.get(i.code)??[];g.push(n);groups.set(i.code,g);});
+ $('bd-issues').innerHTML=[...groups].map(([code,ns])=>{const first=issues[ns[0]];
+  return`<li data-sev="${first.severity}"><details${groups.size===1&&ns.length<=8?' open':''}><summary><b>${esc(CODE_RU[code]??code)}</b> · ${ns.length}<small>${esc(first.message)}</small></summary><div class="bd-issue-ids">${ns.slice(0,60).map(n=>`<button type="button" data-n="${n}">${esc(issues[n].entity)}</button>`).join('')}${ns.length>60?`<span>и ещё ${ns.length-60}</span>`:''}</div></details></li>`;}).join('');
 }
 $('bd-issues').addEventListener('click',e=>{const b=(e.target as HTMLElement).closest<HTMLButtonElement>('button[data-n]');if(!b)return;const id=compiled!.issues[+b.dataset.n!].entity.split('|')[0];
  if(compiled!.slots.some(s=>s.slot_id===id))pick('slot',id);else if(compiled!.modules.some(m=>m.module_id===id))pick('module',id);else openById(id);});
