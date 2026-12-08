@@ -22,7 +22,8 @@ test('local production build renders Blender GLB with canonical axes and units',
   });
   await page.setViewportSize({ width: 720, height: 600 });
   await expect(page.locator('main')).toHaveAttribute('data-phase', 'ready');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // The canvas follows the viewport on the next frame; software WebGL (CI) makes that frame slower.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/environment.png' });
   expect(errors).toEqual([]);
   expect(remote).toEqual([]);
