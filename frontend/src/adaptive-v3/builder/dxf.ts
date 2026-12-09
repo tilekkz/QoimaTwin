@@ -2,8 +2,9 @@
  * Floor plan from an ASCII DXF → warehouse spec (qoima.warehouse-spec.v1).
  *
  * parseDxf reads LINE, LWPOLYLINE, POLYLINE and INSERT (blocks, MINSERT arrays, nested up to 8
- * levels) into flat shapes in drawing units. Arcs, circles, text and hatches are counted and
- * skipped. dxfToSpec turns shapes into the spec by layer role:
+ * levels) into flat shapes in drawing units. Arcs, circles, splines, text, hatches, invisible
+ * entities and external references are counted and skipped; skipped geometry is also counted per
+ * layer so the report can say which outline may be incomplete. dxfToSpec turns shapes into the spec by layer role:
  *  - building: the bounding box of its geometry is the hall (all used layers if none is marked);
  *  - racks: closed rectangles whose size matches a known rack type (±5 cm) become modules;
  *  - zone:<kind>: closed outlines become zones (bounding rectangle);
@@ -15,22 +16,30 @@
  * so yaw is reduced to [0, π) and the report says to check access.
  */
 export type Pt=[number,number];
-export type Shape={layer:string;points:Pt[];closed:boolean;group:string;curved?:boolean};
-export type ParsedDxf={insunits:number;shapes:Shape[];skipped:Record<string,number>};
+/** group: the object an entity belongs to (a top-level entity, or one block insert); id: the entity itself. */
+export type Shape={layer:string;points:Pt[];closed:boolean;group:string;id:string;curved?:boolean};
+export type ParsedDxf={insunits:number;shapes:Shape[];skipped:Record<string,number>;skippedLayers:Record<string,number>};
 
 /* ---------- parse ---------- */
 type Rec={type:string;pairs:[number,string][]};
+const CODEPAGES:Record<string,string>={ANSI_874:'windows-874',ANSI_932:'shift_jis',ANSI_936:'gbk',ANSI_949:'euc-kr',ANSI_950:'big5',DOS866:'ibm866'};
+/** UTF-8 (every DXF since R2007), else the file's $DWGCODEPAGE, else windows-1251. */
 function decode(bytes:Uint8Array){
- if(new TextDecoder('latin1').decode(bytes.subarray(0,18))==='AutoCAD Binary DXF')throw Error('DXF_BINARY');
- let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{text=new TextDecoder('windows-1251').decode(bytes);}
- return text.replace(/\\U\+([0-9A-Fa-f]{4})/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
+ const head=new TextDecoder('latin1').decode(bytes.subarray(0,65536));
+ if(head.startsWith('AutoCAD Binary DXF'))throw Error('DXF_BINARY');
+ try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{/* an older file in a code page */}
+ const page=/\$DWGCODEPAGE\s*[\r\n]+\s*3\s*[\r\n]+\s*(\S+)/.exec(head)?.[1].toUpperCase()??'',ansi=/^ANSI_(125\d)$/.exec(page);
+ try{return new TextDecoder(CODEPAGES[page]??(ansi?`windows-${ansi[1]}`:'windows-1251')).decode(bytes);}catch{return new TextDecoder('windows-1251').decode(bytes);}
 }
 function records(text:string):Rec[]{
- const lines=text.split(/\r?\n/),out:Rec[]=[];
+ const lines=text.split(/\r\n|\r|\n/),out:Rec[]=[];
  for(let i=0;i+1<lines.length;i+=2){
-  const code=Number(lines[i].trim()),value=lines[i+1].trim();
-  if(!Number.isInteger(code))throw Error('DXF_NOT_ASCII');
+  const c=lines[i].trim();
+  if(!/^-?\d+$/.test(c))throw Error('DXF_NOT_ASCII');
+  // \U+XXXX per value: an escaped line break must not split the file's lines.
+  const code=Number(c),value=lines[i+1].trim().replace(/\\U\+([0-9A-Fa-f]{4})/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
   if(code===999)continue;// comment
+  if(code===0&&value==='EOF')break;
   if(code===0)out.push({type:value,pairs:[]});else out.at(-1)?.pairs.push([code,value]);
  }
  return out;
@@ -38,21 +47,27 @@ function records(text:string):Rec[]{
 const finite=(v:string)=>{const n=Number(v);if(!Number.isFinite(n))throw Error('DXF_BAD_NUMBER');return n;};
 const num=(r:Rec,code:number,d=0)=>{const p=r.pairs.find(([c])=>c===code);return p?finite(p[1]):d;};
 const str=(r:Rec,code:number)=>r.pairs.find(([c])=>c===code)?.[1]??'';
-/** Every value of `xc` paired with the `yc` that follows it (LWPOLYLINE vertex lists). */
-const pts=(r:Rec,xc=10,yc=20):Pt[]=>{const o:Pt[]=[];r.pairs.forEach(([c,v],i)=>{if(c===xc&&r.pairs[i+1]?.[0]===yc)o.push([finite(v),finite(r.pairs[i+1][1])]);});return o;};
+/** LWPOLYLINE vertices: each 10 starts one, the next 20 is its y (vertex ids and widths may come between). */
+const pts=(r:Rec):Pt[]=>{const o:Pt[]=[];for(const [c,v] of r.pairs){if(c===10)o.push([finite(v),0]);else if(c===20&&o.length)o[o.length-1][1]=finite(v);}return o;};
+/** Same point, with a tolerance relative to the coordinates (site coordinates reach 1e8 mm). */
+const same=(a:Pt,b:Pt)=>Math.hypot(a[0]-b[0],a[1]-b[1])<=1e-9*Math.max(1,Math.abs(a[0]),Math.abs(a[1]));
+const GEOMETRY=/^(ARC|CIRCLE|ELLIPSE|SPLINE|HATCH|SOLID|TRACE|REGION|MLINE|MPOLYGON)$/;
 
 type Ent={type:string;layer:string;rec:Rec;vertices?:Pt[];curved?:boolean};
 export function parseDxf(bytes:Uint8Array):ParsedDxf{
- const recs=records(decode(bytes)),blocks=new Map<string,{base:Pt;ents:Ent[]}>(),top:Ent[]=[];
+ // Block names are case-insensitive; an external reference (flags 4, 8) has no geometry in this file.
+ type Block={base:Pt;ents:Ent[];xref:boolean};
+ const recs=records(decode(bytes)),blocks=new Map<string,Block>(),top:Ent[]=[];
  const skippedTop:Record<string,number>={};
- let insunits=0,section='',block:{base:Pt;ents:Ent[]}|null=null,poly:Ent|null=null;
+ let insunits=0,section='',block:Block|null=null,poly:Ent|null=null;
  for(const r of recs){
   if(r.type==='SECTION'){section=str(r,2);if(section==='HEADER'){const i=r.pairs.findIndex(([c,v])=>c===9&&v==='$INSUNITS');if(i>=0)insunits=Number(r.pairs.slice(i+1).find(([c])=>c===70)?.[1]??0);}continue;}
   if(r.type==='ENDSEC'){section='';continue;}
-  if(section==='BLOCKS'&&r.type==='BLOCK'){block={base:[num(r,10),num(r,20)],ents:[]};blocks.set(str(r,2),block);continue;}
+  if(section==='BLOCKS'&&r.type==='BLOCK'){block={base:[num(r,10),num(r,20)],ents:[],xref:(num(r,70)&12)!==0};blocks.set(str(r,2).toUpperCase(),block);continue;}
   if(r.type==='ENDBLK'){block=null;continue;}
   const into=section==='ENTITIES'?top:section==='BLOCKS'&&block?block.ents:null;if(!into)continue;
-  if(r.type==='VERTEX'){if(poly){poly.vertices!.push([num(r,10),num(r,20)]);if(num(r,42))poly.curved=true;}continue;}
+  // Spline frame vertices (16) are control points off the curve.
+  if(r.type==='VERTEX'){if(poly&&!(num(r,70)&16)){poly.vertices!.push([num(r,10),num(r,20)]);if(num(r,42))poly.curved=true;}continue;}
   if(r.type==='SEQEND'){poly=null;continue;}
   const e:Ent={type:r.type,layer:str(r,8)||'0',rec:r};
   poly=r.type==='POLYLINE'?e:null;
@@ -61,18 +76,21 @@ export function parseDxf(bytes:Uint8Array):ParsedDxf{
   if(into===top&&num(r,67)===1){skippedTop['лист (paper space)']=(skippedTop['лист (paper space)']??0)+1;continue;}
   into.push(e);
  }
- const shapes:Shape[]=[],skipped:Record<string,number>=skippedTop,skip=(t:string)=>{skipped[t]=(skipped[t]??0)+1;};
- const emit=(e:Ent,xf:(p:Pt)=>Pt,inherited:string|null,group:string,depth:number)=>{
+ const shapes:Shape[]=[],skipped:Record<string,number>=skippedTop,skippedLayers:Record<string,number>={};
+ const skip=(t:string,layer?:string)=>{skipped[t]=(skipped[t]??0)+1;if(layer!==undefined)skippedLayers[layer]=(skippedLayers[layer]??0)+1;};
+ const emit=(e:Ent,xf:(p:Pt)=>Pt,inherited:string|null,group:string,id:string,depth:number)=>{
   const layer=e.layer==='0'&&inherited?inherited:e.layer,r=e.rec,flip=num(r,230,1)<0;
+  // Hidden entities (60 = 1) include the inactive visibility states of dynamic blocks.
+  if(num(r,60)===1)return skip('невидимый объект');
   // OCS with extrusion (0,0,-1) mirrors X (arbitrary axis algorithm); a tilted extrusion is not plan geometry.
   const ocs=(p:Pt):Pt=>flip?[-p[0],p[1]]:p;
-  if(e.type!=='LINE'&&(Math.abs(num(r,210))>1e-9||Math.abs(num(r,220))>1e-9))return skip(`${e.type} не в плане`);
-  if(e.type==='LINE')shapes.push({layer,group,closed:false,points:[xf([num(r,10),num(r,20)]),xf([num(r,11),num(r,21)])]});
+  if(e.type!=='LINE'&&(Math.abs(num(r,210))>1e-9||Math.abs(num(r,220))>1e-9))return skip(`${e.type} не в плане`,e.type==='INSERT'?undefined:layer);
+  if(e.type==='LINE')shapes.push({layer,group,id,closed:false,points:[xf([num(r,10),num(r,20)]),xf([num(r,11),num(r,21)])]});
   // Bulges (42) and fitted curves are kept as straight chords for bounds and flagged so they never pass as a rack rectangle.
-  else if(e.type==='LWPOLYLINE')shapes.push({layer,group,closed:(num(r,70)&1)===1,curved:r.pairs.some(([c,v])=>c===42&&+v!==0),points:pts(r).map(p=>xf(ocs(p)))});
-  else if(e.type==='POLYLINE'){const f=num(r,70);if(f&(8|16|64))return skip('POLYLINE 3D');shapes.push({layer,group,closed:(f&1)===1,curved:!!e.curved||!!(f&(2|4)),points:e.vertices!.map(p=>xf(ocs(p)))});}
+  else if(e.type==='LWPOLYLINE')shapes.push({layer,group,id,closed:(num(r,70)&1)===1,curved:r.pairs.some(([c,v])=>c===42&&+v!==0),points:pts(r).map(p=>xf(ocs(p)))});
+  else if(e.type==='POLYLINE'){const f=num(r,70);if(f&(8|16|64))return skip('POLYLINE 3D',layer);shapes.push({layer,group,id,closed:(f&1)===1,curved:!!e.curved||!!(f&(2|4)),points:e.vertices!.map(p=>xf(ocs(p)))});}
   else if(e.type==='INSERT'){
-   const b=blocks.get(str(r,2));if(!b||depth>=8)return skip('INSERT');
+   const b=blocks.get(str(r,2).toUpperCase());if(!b||depth>=8)return skip('INSERT');if(b.xref)return skip('внешняя ссылка (XREF)');
    const [ix,iy]=[num(r,10),num(r,20)],sx=num(r,41,1),sy=num(r,42,1),a=num(r,50)*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
    // A MINSERT with zero spacing repeats one place; draw it once.
    const cs=num(r,44),rs=num(r,45),cols=cs?Math.max(1,num(r,70,1)):1,rows=rs?Math.max(1,num(r,71,1)):1;
@@ -80,18 +98,18 @@ export function parseDxf(bytes:Uint8Array):ParsedDxf{
     const local=(p:Pt):Pt=>{const x=(p[0]-b.base[0])*sx+i*cs,y=(p[1]-b.base[1])*sy+j*rs;return ocs([x*c-y*s+ix,x*s+y*c+iy]);};
     const g=cols*rows>1?`${group}:${i}.${j}`:group;
     // Lines of one block stay one object (a door); nested inserts are objects of their own.
-    b.ents.forEach((sub,k)=>emit(sub,p=>xf(local(p)),layer,sub.type==='INSERT'?`${g}/${k}`:g,depth+1));
+    b.ents.forEach((sub,k)=>emit(sub,p=>xf(local(p)),layer,sub.type==='INSERT'?`${g}/${k}`:g,`${g}.${k}`,depth+1));
    }
   }
-  else skip(e.type);
+  else skip(e.type,GEOMETRY.test(e.type)?layer:undefined);
  };
- top.forEach((e,i)=>emit(e,p=>p,null,String(i),0));
- return {insunits,shapes:shapes.map(s=>({...s,...closing(s)})).filter(s=>s.points.length>=2),skipped};
+ top.forEach((e,i)=>emit(e,p=>p,null,String(i),String(i),0));
+ return {insunits,shapes:shapes.map(s=>({...s,...closing(s)})).filter(s=>s.points.length>=2),skipped,skippedLayers};
 }
 /** A closed outline drawn with its first point repeated at the end. */
 function closing(s:Shape){
  const p=s.points,a=p[0],b=p.at(-1);
- return p.length>2&&a&&b&&Math.hypot(a[0]-b[0],a[1]-b[1])<1e-9?{closed:true,points:p.slice(0,-1)}:{};
+ return p.length>2&&a&&b&&same(a,b)?{closed:true,points:p.slice(0,-1)}:{};
 }
 
 /** Metres per drawing unit for $INSUNITS; absent when the file does not say. */
@@ -131,12 +149,13 @@ export function layerStats(shapes:Shape[]){
 
 /* ---------- spec ---------- */
 type RackType={outer_xyz_m:number[]};
-export type DxfOptions={roles:Record<string,Role>;metresPerUnit:number;clearHeightM:number;rackTypes:Record<string,RackType>;specId:string;name:string};
+export type DxfOptions={roles:Record<string,Role>;metresPerUnit:number;clearHeightM:number;rackTypes:Record<string,RackType>;specId:string;name:string;skippedLayers?:Record<string,number>};
 export type DxfReport={racks:Record<string,number>;unmatched:{w:number;d:number;count:number}[];notRectangles:number;zones:number;ports:number;notes:string[]};
 const TOL=.05,mm=(v:number)=>Math.round(v*1000)/1000;
 
-/** Closed outline without vertices that lie on a straight side. */
-function corners(p:Pt[]){
+/** Closed outline without repeated vertices and without vertices that lie on a straight side. */
+function corners(raw:Pt[]){
+ const p=raw.filter((a,i)=>!same(a,raw[(i+1)%raw.length]));
  return p.filter((b,i)=>{const a=p[(i+p.length-1)%p.length],c=p[(i+1)%p.length],u=[b[0]-a[0],b[1]-a[1]],v=[c[0]-b[0],c[1]-b[1]],n=Math.hypot(...u)*Math.hypot(...v);
   return n>1e-12&&Math.abs(u[0]*v[1]-u[1]*v[0])/n>1e-6||n>1e-12&&u[0]*v[0]+u[1]*v[1]<0;});
 }
@@ -164,6 +183,8 @@ export function dxfToSpec(shapes:Shape[],o:DxfOptions){
  const {minX,minY,maxX,maxY}=bbox(hall.flatMap(s=>s.points)),W=mm(maxX-minX),L=mm(maxY-minY);
  const toSpec=(p:Pt):Pt=>[mm(p[0]-minX),mm(maxY-p[1])];
  const report:DxfReport={racks:{},unmatched:[],notRectangles:0,zones:0,ports:0,notes:[]};
+ for(const [layer,n] of Object.entries(o.skippedLayers??{}))if((o.roles[layer]??'ignore')!=='ignore')report.notes.push(`Слой «${layer}»: не прочитано объектов: ${n} (дуги, сплайны, штриховки) — контур может быть неполным.`);
+ for(const layer of new Set(used.filter(s=>s.curved&&(role(s)==='building'||role(s).startsWith('zone:'))).map(s=>s.layer)))report.notes.push(`Слой «${layer}»: дуги взяты по хордам — размеры могут быть меньше чертежа.`);
 
  // Zones first: modules are assigned to the zone that contains them.
  type Zone={zone_id:string;kind:string;label:string;rect:{min:Pt;max:Pt}};
@@ -209,8 +230,11 @@ export function dxfToSpec(shapes:Shape[],o:DxfOptions){
 
  const ports:{port_id:string;kind:string;pos_xz:Pt;width_m:number}[]=[];
  const groups=new Map<string,{kind:string;layer:string;points:Pt[]}>();
+ // The lines of one block are one gate, unless the block also holds racks or zones (a whole plan drawn
+ // as one block): then its entities count one by one, as at the top level.
+ const plans=new Set(used.filter(s=>role(s)==='racks'||role(s).startsWith('zone:')).flatMap(s=>s.group.split('/').map((_,i,a)=>a.slice(0,i+1).join('/'))));
  for(const s of used.filter(s=>role(s).startsWith('port:'))){
-  const key=`${s.layer}|${s.group}`,g=groups.get(key)??{kind:role(s).slice(5),layer:s.layer,points:[]};
+  const key=`${s.layer}|${plans.has(s.group)?s.id:s.group}`,g=groups.get(key)??{kind:role(s).slice(5),layer:s.layer,points:[]};
   g.points.push(...s.points.map(toSpec));groups.set(key,g);
  }
  for(const g of groups.values()){

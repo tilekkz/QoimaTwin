@@ -91,3 +91,43 @@ test('binary or broken files are refused with a code',()=>{
  expect(()=>parseDxf(new TextEncoder().encode('AutoCAD Binary DXF\r\n\x1a\0'))).toThrow('DXF_BINARY');
  expect(()=>parseDxf(new TextEncoder().encode('hello\nworld\n'))).toThrow('DXF_NOT_ASCII');
 });
+
+test('second review: vertex order, duplicates, block case, XREF, hidden states, spline frames, plan blocks, escapes',()=>{
+ const rack91=lw('racks',box(10,14)).flatMap(v=>v==='20'?['91',7,'20']:[v]);// a vertex id between x and y
+ const dup=lw('racks',[[18.6,13.3],[21.4,13.3],[21.4,13.3],[21.4,14.7],[18.6,14.7],[18.6,13.3]]);// repeated corner and closing point
+ const spline=['0','POLYLINE','8','zone','66',1,'70',5,'0','VERTEX','8','zone','10',50,'20',50,'70',16,
+  ...[[2,4],[38,4],[38,20],[2,20]].flatMap(([x,y])=>['0','VERTEX','8','zone','10',x,'20',y,'70',8]),'0','SEQEND'];
+ const bytes=dxfDoc([
+  block('Rack_Std',['0','LWPOLYLINE','8','0','90',4,'70',1,...box(0,0).flatMap(([x,y])=>['10',x,'20',y])]),
+  ['0','BLOCK','8','0','2','SITE','70',4,'1','site.dwg','10',0,'20',0,'0','ENDBLK'],
+  block('PLAN',['0','LINE','8','in','10',4,'20',24,'11',8,'21',24],['0','LINE','8','in','10',20,'20',24,'11',24,'21',24],
+   ['0','LWPOLYLINE','8','racks','90',4,'70',1,...box(30,14).flatMap(([x,y])=>['10',x,'20',y])]),
+ ],[
+  lw('walls',[[0,0],[40,0],[40,24],[0,24]]),
+  ['0','ARC','8','walls','10',20,'20',24,'40',3,'50',0,'51',180],
+  spline,rack91,dup,
+  ['0','INSERT','8','racks','2','RACK_STD','10',14,'20',10],
+  lw('racks',box(26,10),['60',1]),
+  ['0','INSERT','8','walls','2','SITE','10',0,'20',0],
+  ['0','INSERT','8','0','2','PLAN','10',0,'20',0],
+  ['0','TEXT','8','notes','10',1,'20',1,'1','line\U+000Abreak'],
+ ]);
+ const withTrailer=new Uint8Array([...bytes,...new TextEncoder().encode('\nnot dxf after EOF\n')]);
+ const dxf=parseDxf(withTrailer);
+ expect(dxf.skipped).toEqual({ARC:1,TEXT:1,'невидимый объект':1,'внешняя ссылка (XREF)':1});
+ expect(dxf.skippedLayers).toEqual({walls:1});
+ const roles={walls:'building',zone:'zone:storage',racks:'racks',in:'port:inbound'} as Record<string,Role>;
+ const {spec,report}=dxfToSpec(dxf.shapes,{roles,metresPerUnit:1,clearHeightM:8,rackTypes,specId:'r',name:'r',skippedLayers:dxf.skippedLayers});
+ expect(spec.zones.map(z=>z.rect)).toEqual([{min:[2,4],max:[38,20]}]);// the spline frame point (50, 50) is not part of it
+ expect(spec.modules.map(m=>m.pos_xz).sort((a,b)=>a[0]-b[0]||a[1]-b[1])).toEqual([[10,10],[14,14],[20,10],[30,10]]);
+ expect(spec.ports.map(p=>[p.pos_xz,p.width_m])).toEqual([[[6,0],4],[[22,0],4]]);// two doors of one plan block stay two
+ expect(report.notes).toEqual(expect.arrayContaining([expect.stringContaining('Слой «walls»: не прочитано объектов: 1'),expect.stringContaining('Слой «zone»: дуги взяты по хордам')]));
+ // Old Mac line ends and an ANSI code page.
+ const cr=new TextDecoder().decode(bytes).replace(/\n/g,'\r');
+ expect(parseDxf(new TextEncoder().encode(cr)).shapes.length).toBe(dxf.shapes.length);
+ const latin=(s:string)=>Uint8Array.from(s,c=>c.charCodeAt(0));
+ const cp=(page:string,layer:string)=>parseDxf(latin(['0','SECTION','2','HEADER','9','$DWGCODEPAGE','3',page,'0','ENDSEC','0','SECTION','2','ENTITIES','0','LINE','8',layer,'10',0,'20',0,'11',1,'21',0,'0','ENDSEC','0','EOF'].join('\r\n'))).shapes[0].layer;
+ expect(cp('ANSI_1252','Zon\xe9')).toBe('Zoné');
+ expect(cp('ANSI_1251','\xd1\xf2\xe5\xed\xfb')).toBe('Стены');
+ expect(cp('DOS866','\x91\xe2\xa5\xad\xeb')).toBe('Стены');
+});

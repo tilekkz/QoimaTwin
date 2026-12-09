@@ -208,23 +208,25 @@ baseSel.addEventListener('change',()=>{
  const v=baseSel.value;$('bd-file').hidden=v!=='xlsx'&&v!=='dxf';$('bd-create').querySelector<HTMLElement>('.bd-dims')!.hidden=v!=='blank';
  fileInput.accept=v==='dxf'?'.dxf':'.xlsx';$('bd-file-label').textContent=v==='dxf'?'Чертёж DXF':'Файл Excel';
  if(fileInput.files?.length&&!fileInput.files[0].name.toLowerCase().endsWith(fileInput.accept))fileInput.value='';
- dxf=null;$('bd-dxf').hidden=true;if(v==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);
+ dxf=null;dxfLoad++;$('bd-dxf').hidden=true;if(v==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);
 });
-fileInput.addEventListener('change',()=>{dxf=null;$('bd-dxf').hidden=true;if(baseSel.value==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);});
+fileInput.addEventListener('change',()=>{dxf=null;dxfLoad++;$('bd-dxf').hidden=true;if(baseSel.value==='dxf'&&fileInput.files?.length)void loadDxf(fileInput.files[0]);});
 
 /* ---------- DXF floor plan ---------- */
 // The drawing gives geometry only; rack types (decks, cells, payload) come from the open warehouse.
 const ZONE_RU:Record<string,string>={storage:'хранение',reserve:'резерв',inbound:'приёмка',outbound:'отгрузка',packing:'упаковка',buffer:'буфер',charging:'зарядка',office:'офис',aisle:'проход',other:'другое'};
 const ROLES:[Role,string][]=[['ignore','Не использовать'],['building','Контур здания'],['racks','Стеллажи'],['port:inbound','Ворота приёмки'],['port:outbound','Ворота отгрузки'],...ZONE_KINDS.map(k=>[`zone:${k}`,`Зона: ${ZONE_RU[k]}`] as [Role,string])];
-let dxf:ParsedDxf|null=null;
+// dxfLoad: the latest file choice; a slower read of an earlier file is dropped.
+let dxf:ParsedDxf|null=null,dxfLoad=0;
 function dxfOptions(specId:string,name:string):DxfOptions{
  const roles=Object.fromEntries([...$('bd-dxf-layers').querySelectorAll<HTMLSelectElement>('select')].map(s=>[s.dataset.layer!,s.value as Role]));
- return {roles,metresPerUnit:+$<HTMLSelectElement>('bd-dxf-units').value,clearHeightM:+$<HTMLInputElement>('bd-dxf-h').value||8,rackTypes:(spec?.rack_types??{}) as DxfOptions['rackTypes'],specId,name};
+ return {roles,metresPerUnit:+$<HTMLSelectElement>('bd-dxf-units').value,clearHeightM:+$<HTMLInputElement>('bd-dxf-h').value||8,rackTypes:(spec?.rack_types??{}) as DxfOptions['rackTypes'],specId,name,skippedLayers:dxf?.skippedLayers};
 }
 async function loadDxf(file:File){
- try{dxf=parseDxf(new Uint8Array(await file.arrayBuffer()));}
- catch(e){dxf=null;setStatus((e as Error).message==='DXF_BINARY'?'Чертёж сохранён как двоичный DXF. Сохраните его как DXF (ASCII).':'Файл не читается как DXF. Сохраните чертёж как DXF (ASCII); DWG сначала переведите в DXF.','error');return;}
- const u=unitsFor(dxf),units=$<HTMLSelectElement>('bd-dxf-units');units.value=String(u.metresPerUnit);
+ const token=++dxfLoad;let parsed:ParsedDxf;
+ try{const bytes=new Uint8Array(await file.arrayBuffer());if(token!==dxfLoad)return;parsed=parseDxf(bytes);}
+ catch(e){if(token!==dxfLoad)return;dxf=null;setStatus((e as Error).message==='DXF_BINARY'?'Чертёж сохранён как двоичный DXF. Сохраните его как DXF (ASCII).':'Файл не читается как DXF. Сохраните чертёж как DXF (ASCII); DWG сначала переведите в DXF.','error');return;}
+ dxf=parsed;const u=unitsFor(dxf),units=$<HTMLSelectElement>('bd-dxf-units');units.value=String(u.metresPerUnit);
  if(units.value!==String(u.metresPerUnit))units.add(new Option(`${u.metresPerUnit} м на единицу`,String(u.metresPerUnit),true,true));
  $('bd-dxf-units-note').textContent=u.guessed?'Единицы в файле не указаны — выбраны по размеру чертежа, проверьте.':'Единицы взяты из файла.';
  $('bd-dxf-layers').innerHTML=layerStats(dxf.shapes).map(([layer,s])=>{const g=guessRole(layer);
