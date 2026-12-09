@@ -91,6 +91,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   return {kx,ky,ox:(1-kx+d.dot(AX.x.clone().applyQuaternion(q))/c.hw)/2,oy:(1-ky+d.dot(AX.y.clone().applyQuaternion(q))/c.hh)/2,dz:-d.dot(AX.z.clone().applyQuaternion(q))/(camera.far-camera.near)};
  }
  function markRendered(){renderedThisFrame=true;if(!frameReset)frameReset=requestAnimationFrame(()=>{frameReset=0;renderedThisFrame=false;});}
+ const warmTarget=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType});
  const blitScene=new THREE.Scene(),blitQuad=new THREE.Mesh(own(new THREE.PlaneGeometry(2,2)),blitMat);blitQuad.frustumCulled=false;blitScene.add(blitQuad);
  /** Turning frames use their own small single-sample images; the full-quality ones stay for the still view. */
  function cacheFor(i:number,w:number,h:number,turning=false){
@@ -240,26 +241,36 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   motion.setEffects(effects);motion.setAutomation(automation);
   warmMotion(()=>{});motion.onRobotsReady(()=>warmMotion(()=>{for(const f of robotsListeners)f();}));version++;draw();
  }
- /** Resolves when every program the scene needs has linked. The first render of a material otherwise waits
-  *  for the link on the main thread: milliseconds on a GPU, seconds per program on software WebGL.
-  *  Same as renderer.compileAsync, which in r169 throws on a material that compile() left without a program. */
- function warm(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera,shadows=false){
-  const was=renderer.shadowMap.enabled;renderer.shadowMap.enabled=shadows;
-  let pending:Set<THREE.Material>;try{pending=renderer.compile(scene,camera);}finally{renderer.shadowMap.enabled=was;}
-  return new Promise<void>(resolve=>{
-   const check=()=>{
-    for(const m of pending){const p=(renderer.properties.get(m) as {currentProgram?:{isReady():boolean}}).currentProgram;if(!p||p.isReady())pending.delete(m);}
-    if(pending.size)setTimeout(check,10);else resolve();
-   };
-   check();
-  });
+ /** Starts linking every program `scene` needs when drawn into `target` (null = the canvas), with and without
+  *  shadows, and returns a promise for the moment they have all linked, or null if they already have. The first
+  *  render of a material otherwise waits for the link on the main thread: milliseconds on a GPU, seconds per
+  *  program on software WebGL. The target matters: drawing into an image target uses other program variants
+  *  (linear output, no tone mapping). Every program compile() made is kept, because the material's current one
+  *  changes with the next compile or render. Gives up on context loss, dispose or after 20 s: the first draw
+  *  then links whatever is left, as before. renderer.compileAsync is not used: in r169 it throws on a material
+  *  that compile() left without a program. */
+ function warm(renderer:THREE.WebGLRenderer,scene:THREE.Object3D,camera:THREE.Camera,target:THREE.WebGLRenderTarget|null){
+  type Program={isReady():boolean|null};
+  const programs=new Set<Program>(),was=renderer.shadowMap.enabled,rt=renderer.getRenderTarget();
+  try{
+   renderer.setRenderTarget(target);
+   for(const shadows of [false,true]){
+    renderer.shadowMap.enabled=shadows;
+    for(const m of renderer.compile(scene,camera))for(const p of (renderer.properties.get(m) as {programs?:Map<string,Program>}).programs?.values()??[])programs.add(p);
+   }
+  }catch{return null;}finally{renderer.shadowMap.enabled=was;renderer.setRenderTarget(rt);}
+  const gl=renderer.getContext(),until=performance.now()+20_000;
+  const waiting=()=>{for(const p of programs)if(p.isReady())programs.delete(p);return programs.size>0&&!disposed&&!gl.isContextLost()&&performance.now()<until;};
+  if(!waiting())return null;
+  return new Promise<void>(resolve=>{const check=()=>waiting()?setTimeout(check,10):resolve();setTimeout(check,10);});
  }
  // The motion layer (workers, carts, robots) stays off screen until its new materials have linked.
  let motionWarm=false,motionWarmToken=0;
  function warmMotion(then:()=>void){
   if(!ctx)return then();
-  const token=++motionWarmToken;motionWarm=false;
-  warm(ctx.renderer,ctx.scene,ctx.camera,ctx.renderer.shadowMap.enabled).then(()=>{if(token!==motionWarmToken||disposed)return;motionWarm=true;version++;draw();then();},()=>{if(token===motionWarmToken){motionWarm=true;version++;draw();then();}});
+  const token=++motionWarmToken,linking=warm(ctx.renderer,ctx.scene,ctx.camera,null),show=()=>{motionWarm=true;version++;draw();then();};
+  if(!linking)return show();
+  motionWarm=false;linking.then(()=>{if(token===motionWarmToken&&!disposed)show();});
  }
  let motionCalls=0,motionTriangles=0;
  function drawMotion(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera){
@@ -441,7 +452,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   * warehouse volume along the ray, rather than assuming a screen half owns A or B. */
  let lastLensKey='',lastLensView:WarehouseLensView|null=null;
  function lensView(x:number,y:number):WarehouseLensView|null{
-  if(!ctx||!ready||disposed)return null;
+  if(!ctx||!warmed||disposed)return null;
   const {renderer,scene,camera}=ctx,[W,H]=canvasSize(renderer.domElement),span=camera.right-camera.left;
   const key=[version,mode,split,inset,W,H,x,y,camera.zoom,span,...camera.matrixWorld.elements].join(',');if(key===lastLensKey)return lastLensView;
   lastLensKey=key;lastLensView=null;
@@ -505,7 +516,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   }finally{[camera.left,camera.right,camera.top,camera.bottom]=base;camera.updateProjectionMatrix();apply('A');if(!layout)for(const h of hu)h.mesh.computeBoundingSphere();}
  }
  return {
-  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready&&warmed)draw();else renderer.render(scene,camera);},
+  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready&&warmed)draw();else if(!ready)renderer.render(scene,camera);},
   capture(variant:Variant){if(ctx)capture(variant,ctx.scene);},
   setReady(){
    // Workers stand at their posts in this episode: read head points once and assign each to the zone under it.
@@ -516,8 +527,10 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    // Link the programs of the split view, and of the close-ups that switch shadows on, before the first real
    // frame: compileAsync waits off the main thread, the plain scene keeps rendering meanwhile.
    ready=true;if(!ctx){warmed=true;return;}
+   // The scene is drawn into cached images, the cached images, motion and labels onto the canvas.
    const r=ctx.renderer,go=()=>{if(disposed||warmed)return;warmed=true;version++;draw();};
-   Promise.all([warm(r,ctx.scene,ctx.camera,r.shadowMap.enabled),warm(r,ctx.scene,ctx.camera,true)]).then(go,go);},
+   const linking=[warm(r,ctx.scene,ctx.camera,warmTarget),warm(r,blitScene,ctx.camera,null),warm(r,overlay,ctx.camera,null)].filter(p=>p);
+   if(linking.length)Promise.all(linking).then(go);else go();},
   workers:variantWorkers,
   setLayoutPlan,installLayoutVariant:setLayoutPlan,
    setInventory,setMotion,
@@ -565,6 +578,6 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   /** Marks a picked object that is neither a moved unit nor a worker, per copy (null clears). */
   setFocus(f:Partial<Record<Variant,Pose>>|null){focus=f;draw();},
   highlightZone,setGateTags,
-   dispose(){lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
+   dispose(){lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();warmTarget.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
  };
 }
