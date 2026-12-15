@@ -436,6 +436,7 @@ function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
 
   const link3dA = $<HTMLAnchorElement>('kpi-3d');
   const link3dB = $<HTMLAnchorElement>('kpi-3d-b');
+  const link3dAB = $<HTMLAnchorElement>('kpi-3d-ab');
   if (cmp) {
     $('kpi-window').textContent =
       `A: ${cmp.runA.runId.slice(0, 12)} (00:00:00–${cmp.runA.horizonHms}) · B: ${cmp.runB.runId.slice(0, 12)} (00:00:00–${cmp.runB.horizonHms}) · интервал ${Math.round(r.intervals.bucketSec / 60)} мин`;
@@ -444,6 +445,9 @@ function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
     link3dB.hidden = false;
     link3dB.textContent = 'Открыть B в 3D';
     link3dB.href = `twin-v3.html?run=${encodeURIComponent(cmp.runB.runId)}`;
+    link3dAB.hidden = false;
+    link3dAB.textContent = 'Открыть A/B в 3D';
+    link3dAB.href = `twin-v3.html?run=${encodeURIComponent(cmp.runA.runId)}&runB=${encodeURIComponent(cmp.runB.runId)}&mode=side`;
   } else {
     const completePart =
       r.businessCompleteTick !== null ? ` · бизнес-завершение ${formatTickHms(r.businessCompleteTick)}` : '';
@@ -451,6 +455,7 @@ function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
     link3dA.textContent = 'Открыть в 3D';
     link3dA.href = `twin-v3.html?run=${encodeURIComponent(r.runId)}`;
     link3dB.hidden = true;
+    link3dAB.hidden = true;
   }
   $<HTMLAnchorElement>('kpi-fact').href = `fact-v3.html?run=${encodeURIComponent(r.runId)}`;
 

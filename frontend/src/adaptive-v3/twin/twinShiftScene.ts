@@ -21,15 +21,17 @@ const ONE=new THREE.Vector3(1,1,1);
 const CART_SIDES=[-.28,.28],CART_AXLES=[0,.66],WHEEL_SIDES=[-.54,.54],WHEEL_AXLES=[-.73,.35],MAST_SIDES=[-.48,.48],TRUCK_SIDES=[-1.17,1.17],TRUCK_AXLES=[-2.9,-1.7,2.8];
 /** Instanced native people, shared low-poly equipment and no extra lights/shadows.
  * All dynamic buffers live on layer 1, outside the warehouse's static depth cache. */
-export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,policy:RoutePolicy,plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null){
+export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,policy:RoutePolicy,plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null,options?:{runMode?:boolean}){
  let generator=createTwinShiftGenerator(bundle,policy,plan,access),at=0,variant:Variant='A',disposed=false,effects:Effects='full',detail=true,viewReady=false,clipPadX=0,clipPadY=0;
  let automation=false,robots:TwinRobots|undefined,robotScene:ReturnType<typeof createTwinRobotsScene>|undefined,robotsBuild:AbortController|undefined;
  const robotsReady=new Set<()=>void>();
  let dispatch:{A:DispatcherTimeline;B:DispatcherTimeline;evaluation:DispatchEvaluation}|undefined,dispatchBuild:AbortController|undefined;
  let currentPlan=plan,viewCamera:THREE.OrthographicCamera|undefined;
- // «Расчёт»: a stored coordinator run on source layout A replaces the demo shift. B stays
- // empty, since the run was computed for A only.
- let run:CoordinatorTimeline|undefined;const emptyFrame={at:0,workers:[],vehicles:[],belt:[],carts:[],staging:[],trucks:[],activeProblems:[]};
+ // «Расчёт»: stored coordinator runs on A and/or B replace the demo shift. In runMode any
+ // side without a loaded timeline stays empty so demo workers never flash under a run badge.
+ let runMode=!!options?.runMode;
+ const runs:Partial<Record<Variant,CoordinatorTimeline>>={},emptyFrame={at:0,workers:[],vehicles:[],belt:[],carts:[],staging:[],trucks:[],activeProblems:[]};
+ const inRunMode=()=>runMode||!!runs.A||!!runs.B;
  const root=new THREE.Group();root.name='twin_seeded_demo_shift';root.userData.demoShift=true;
  const owned:(THREE.BufferGeometry|THREE.Material)[]=[],batches:Batch[]=[],parts:Part[]=[],saved:{node:THREE.Object3D;visible:boolean}[]=[];
  const own=<T extends THREE.BufferGeometry|THREE.Material>(r:T)=>{owned.push(r);return r;};
@@ -115,16 +117,20 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  scene.add(root);root.updateWorldMatrix(true,true);
  const base=new THREE.Matrix4();
  function apply(v:Variant,t:number){
-  if(disposed)return;const f=run?v==='A'?run.sample(t):{...emptyFrame,at:t}:{...generator.sample(v,t),carts:[] as ShiftPose[]};variant=v;at=t=f.at;for(const b of batches)b.count=0;let nativeIndex=0;nativeVisibleIds.length=0;farVisibleIds.length=0;
-  const automated=automation&&v==='B'&&!run?robots:undefined,robotFrame=automated?.at(t);
+  if(disposed)return;
+  const isRun=inRunMode(),tl=runs[v];
+  const f=isRun?(tl?tl.sample(Math.min(t,tl.horizon_s)):{...emptyFrame,at:t}):{...generator.sample(v,t),carts:[] as ShiftPose[]};
+  variant=v;at=isRun?t:f.at;const frameT=f.at;for(const b of batches)b.count=0;let nativeIndex=0;nativeVisibleIds.length=0;farVisibleIds.length=0;
+  const automated=automation&&v==='B'&&!isRun?robots:undefined,robotFrame=automated?.at(frameT);
   if(automated&&robotFrame)robotScene?.apply(robotFrame.robots,automated.docks);else robotScene?.hide();
+  while(workerMatrices.length<f.workers.length)workerMatrices.push(new THREE.Matrix4());
   for(let i=0;i<f.workers.length;i++){
    const source=f.workers[i];if(automated&&source.vehicle!==null)continue;
-   const p=automated?.workerAt(source,t)??source;if(!inView(p))continue;const driver=p.vehicle!==null,m=workerMatrices[i],shift=p.cart?-.48:0;
+   const p=automated?.workerAt(source,frameT)??source;if(!inView(p))continue;const driver=p.vehicle!==null,m=workerMatrices[i],shift=p.cart?-.48:0;
    pose(p,m,Math.sin(p.yaw)*shift,driver?.4:0,Math.cos(p.yaw)*shift);
    if(driver){const veh=f.vehicles[p.vehicle!];pose(veh,m,0,.27,0);}
    if(far&&!detail&&!driver){far.mesh.setMatrixAt(far.count,m);far.mesh.setColorAt(far.count++,color.set(WORKER_ROLE_DEFINITIONS[p.role].color));farVisibleIds.push(p.id);}
-   const frame=Math.floor(p.step*24)%24,workFrame=Math.floor(t*3+i)%12;
+   const frame=Math.floor(p.step*24)%24,workFrame=Math.floor(frameT*3+i)%12;
    if(detail||!far||driver){for(const part of parts){partMatrix.multiplyMatrices(m,driver?part.seat:p.moving?p.cart||p.loaded?part.carry[frame]:part.poses[frame]:p.working||p.cart?part.work[workFrame]:part.rest);part.mesh.setMatrixAt(nativeIndex,partMatrix);if(part.tint)part.mesh.setColorAt(nativeIndex,color.set(WORKER_ROLE_DEFINITIONS[p.role].color));}nativeVisibleIds.push(p.id);nativeIndex++;}
    if(p.cart){pose(p,base);cart(base,p.loaded);}
    else if(p.loaded&&!driver&&p.role!=='packer'){put(cubeBatches.carton,m,0,1.03,.4,.42,.34,.34);}
@@ -139,13 +145,18 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   for(const p of f.staging)if(p.visible){pose(p,base);cargo(base,true,p.kind==='oversize');}
   for(const c of f.carts)if((c as {visible?:boolean}).visible!==false){pose(c,base);cart(base,false);}
   // The rejected oversize pallet is beside LONG, placed from the plan-derived fleet path.
-  if(!run&&shiftProblemActive('slot-fit',v,t)){pose(generator.rejectedPallet,base);cargo(base,true,true);if(effects!=='off')put(alerts,base,0,1.7,0,2,2,2);}
+  if(!isRun&&shiftProblemActive('slot-fit',v,frameT)){pose(generator.rejectedPallet,base);cargo(base,true,true);if(effects!=='off')put(alerts,base,0,1.7,0,2,2,2);}
   for(const g of gateFrames){const alongX=Math.abs(g.outward_normal[2])>0,tx=alongX?1:0,tz=alongX?0:g.outward_normal[0]>0?1:-1;temp.position.set(g.world_pos[0]+g.outward_normal[0]*5.2+tx*7,-.025,g.world_pos[2]+g.outward_normal[2]*5.2+tz*7);temp.rotation.set(0,0,0);temp.scale.copy(ONE);temp.updateMatrix();base.copy(temp.matrix);put(aprons,base,0,0,0,alongX?22:10,.05,alongX?10:22);}
   for(const p of f.trucks)if(p.visible){pose(p,base);put(truckBody,base,0,1.9,-.8,2.5,2.8,5.8);put(cubeBatches.teal,base,0,1.15,2.9,2.4,1.8,1.5);put(cubeBatches.dark,base,0,1.78,3.45,2.08,.62,.08);for(const x of TRUCK_SIDES)for(const z of TRUCK_AXLES)put(truckWheels,base,x,.5,z,.22,.5,.5);put(cubeBatches.dark,base,0,.6,-.5,2.3,.32,7);}
   for(const b of batches){if(b.native)continue;b.mesh.count=b.count;b.mesh.instanceMatrix.needsUpdate=true;}
   root.updateWorldMatrix(true,false);
  }
- function actorPosition(v:Variant,t:number,id:string):XYZ|undefined{const source=(run?v==='A'?run.sample(t):emptyFrame:generator.sample(v,t)).workers.find(w=>w.id===id);if(!source)return undefined;const active=automation&&v==='B'?robots:undefined;if(active&&source.vehicle!==null)return undefined;const p=active?.workerAt(source,t)??source,offset=p.cart?-.48:0;return[p.x+Math.sin(p.yaw)*offset,p.vehicle!==null?2.45:2.1,p.z+Math.cos(p.yaw)*offset];}
+ function actorPosition(v:Variant,t:number,id:string):XYZ|undefined{
+  const isRun=inRunMode(),tl=runs[v];
+  const source=(isRun?(tl?tl.sample(Math.min(t,tl.horizon_s)):emptyFrame):generator.sample(v,t)).workers.find(w=>w.id===id);
+  if(!source)return undefined;const active=!isRun&&automation&&v==='B'?robots:undefined;if(active&&source.vehicle!==null)return undefined;
+  const p=active?.workerAt(source,t)??source,offset=p.cart?-.48:0;return[p.x+Math.sin(p.yaw)*offset,p.vehicle!==null?2.45:2.1,p.z+Math.cos(p.yaw)*offset];
+ }
  function workers(v:Variant,t:number){return generator.workers(v,t);}
  function mountRobots(){if(!robots||robotScene)return;robotScene=createTwinRobotsScene(scene,robots.at(at).robots,robots.docks.length);if(viewCamera)robotScene.setView(viewCamera);}
  // The C schedule takes several seconds of CPU. Build it in idle slices as soon as
@@ -164,16 +175,20 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
    if(disposed||control.signal.aborted||source!==generator)return;dispatchBuild=undefined;dispatch=next;for(const f of robotsReady)f();
   },error=>{if(!control.signal.aborted)console.error('Dispatcher failed',error);});
  }
- function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;generator=createTwinShiftGenerator(bundle,policy,next,nextAccess);currentPlan=next;robots=undefined;robotScene?.dispose();robotScene=undefined;dispatch=undefined;buildRobots();buildDispatcher();apply(variant,at);}
+ function setPlan(next:WarehouseLayoutPlan|null,nextAccess:WarehouseLayoutAccessResult|null){if(disposed)return;generator=createTwinShiftGenerator(bundle,policy,next,nextAccess);currentPlan=next;robots=undefined;robotScene?.dispose();robotScene=undefined;dispatch=undefined;if(!runMode){buildRobots();buildDispatcher();}apply(variant,at);}
  function setAutomation(next:boolean){
+  if(inRunMode())next=false;
   automation=next;
   if(next)mountRobots();else {robotScene?.dispose();robotScene=undefined;}
  }
  function snapshot(){return generator.snapshot(at);}
- function setRun(next:CoordinatorTimeline|undefined){if(disposed)return;run=next;apply(variant,at);}
+ function setRunMode(next:boolean){if(disposed)return;runMode=next;if(next){robotsBuild?.abort();dispatchBuild?.abort();automation=false;robotScene?.dispose();robotScene=undefined;}apply(variant,at);}
+ function setRun(next:CoordinatorTimeline|undefined,v:Variant='A'){if(disposed)return;if(next)runs[v]=next;else delete runs[v];apply(variant,at);}
  function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
- buildRobots();buildDispatcher();
- return {apply,actorPosition,workers,setPlan,snapshot,setView,setAutomation,setRun,runSummary:(t:number)=>run?{run_id:run.run_id,horizon_s:run.horizon_s,...run.sample(t).summary}:null,
+ if(!runMode){buildRobots();buildDispatcher();}
+ return {apply,actorPosition,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,
+  runSummary:(t:number,v:Variant='A')=>{const tl=runs[v];if(!tl)return null;return {run_id:tl.run_id,horizon_s:tl.horizon_s,beyond_horizon:t>tl.horizon_s,...tl.sample(Math.min(t,tl.horizon_s)).summary};},
+  runFrame:(t:number,v:Variant='A')=>{const tl=runs[v];return tl?tl.sample(Math.min(t,tl.horizon_s)):null;},
   robotsReady:()=>!!robots,onRobotsReady:(f:()=>void)=>{robotsReady.add(f);return ()=>robotsReady.delete(f);},
   robotSnapshot:(t:number)=>automation?robots?.snapshot(t)??null:null,
   /** A: advisory rules over copy A. second: only for C, where the same rules run on the B layout and robots act. */

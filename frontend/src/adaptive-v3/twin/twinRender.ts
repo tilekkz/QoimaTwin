@@ -22,6 +22,7 @@ export type Mode='side'|'swipe';
 export type Pose={position:XYZ;yaw:number;dims:XYZ};
 export type Move={id:string;sku:string;archetype:string;from_slot:string;to_slot:string;port_id:string;before_m:number;after_m:number;move_m:number;a:Pose;b:Pose};
 export type Pick={variant:Variant;kind:'HU'|'module'|'actor'|'robot';id:string};
+export type RunActorTag={actor_id:string;variant:Variant;label:string;kind:'diff'|'only'};
 type Rect={x:number;y:number;w:number;h:number};
 /** One render pass; `round` lists which window corners this pass owns (tl, tr, bl, br) on the region rectangle. */
 type Pass={variant:Variant;vp:Rect;sc:Rect;zoom:number;round:string[];shift:THREE.Vector3};
@@ -167,6 +168,24 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   bubbles[v]=Array.from({length:BUDGET_MAX},()=>{const b=document.createElement('button');b.type='button';b.className='tw-bubble';b.hidden=true;b.addEventListener('click',()=>{if(b.dataset.actor)onBubble(b.dataset.actor,v);});el.append(b);return b;});
  }
  const labelW:Partial<Record<Variant,number>>={},labelH:Partial<Record<Variant,number>>={};
+ const runTagEls:Record<Variant,HTMLElement[]>={A:[],B:[]};
+ function setVariantLabel(v:Variant,code:string,title:string,subtitle=''){
+  const b=document.createElement('b');b.textContent=code;
+  const span=document.createElement('span');span.textContent=title;
+  if(subtitle){const sm=document.createElement('small');sm.textContent=subtitle;span.append(sm);}
+  labels[v].replaceChildren(b,span);delete labelW[v];delete labelH[v];draw();
+ }
+ function setRunActorTags(tags:RunActorTag[]){
+  for(const v of ['A','B'] as Variant[]){
+   for(const e of runTagEls[v])e.remove();
+   runTagEls[v]=[];
+   for(const tag of tags){
+    if(tag.variant!==v)continue;
+    const e=document.createElement('span');e.className='tw-actor-tag';e.dataset.actor=tag.actor_id;e.dataset.kind=tag.kind;e.textContent=tag.label;e.hidden=true;layers[v].append(e);runTagEls[v].push(e);
+   }
+  }
+  draw();
+ }
  /** Pixels on the right reserved for open panels on desktop; the window narrows instead of being covered. */
  let inset=0;
  /** Pixels on the left kept for floating cards (the demo-shift card) on desktop, so the framing never sits under them. */
@@ -287,7 +306,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
 
  // A coordinator run has no zone alerts or worker reactions: those belong to the demo scenario.
  const RUN_ATMO=Object.fromEntries(ATMO_ZONES.map(z=>[z.id,{state:'control' as AtmoState,cause:'',since_s:0}]));
- const atmosphere=(v:Variant)=>motion?.runSummary(t)?RUN_ATMO:sampleAtmosphere(v,t);
+ const atmosphere=(v:Variant)=>motion?.hasRun()?RUN_ATMO:sampleAtmosphere(v,t);
  function overlayFor(variant:Variant){
   const sample=atmosphere(variant),still=reducedMotion();
   if(layout)layout.paint.visible=variant==='B';
@@ -298,7 +317,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    fm.opacity=({control:.07,danger:.24,sos:.32,nodata:.1} as const)[s]+(s==='sos'&&!still&&effects==='full'?.08*Math.sin(t*1.7):0);em.opacity=s==='control'?.45:.95;
   }
   let k=0;
-  if(effects!=='off')for(const p of activePulses(variant,t)){
+  if(effects!=='off'&&!motion?.hasRun())for(const p of activePulses(variant,t)){
    const a=zones.get(p.from)?.center,b=zones.get(p.to)?.center;if(!a||!b)continue;
    for(let i=0;i<4&&k<pulses.length;i++,k++){const q=Math.max(0,p.progress-i*.05),m=pulses[k];m.visible=true;m.position.copy(a).lerp(b,q);m.scale.setScalar(1.3-i*.25);const mat=m.material as THREE.MeshBasicMaterial;mat.color.set(STATE_COLOR[p.state]);mat.opacity=(1-i/4)*(p.state==='control'?.6:.95);}
   }
@@ -354,7 +373,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   // Far away the zone badge is the aggregated sign; bubbles appear once people are big enough to read.
   const cam=ctx!.camera,pxPerM=vp.w*cam.zoom/(cam.right-cam.left);
   // The budget is spent only on workers inside this pass, so a close-up is not starved by people off screen.
-  const onScreen=pxPerM<BUBBLE_MIN_PX_PER_M||motion?.runSummary(t)?[]:reactionsAt(v,t,variantWorkers(v)).map(r=>({r,q:project(variantHead(r.actor_id,v)??new THREE.Vector3(NaN),vp)})).filter(x=>inside(x.q,sc));
+  const onScreen=pxPerM<BUBBLE_MIN_PX_PER_M||motion?.hasRun()?[]:reactionsAt(v,t,variantWorkers(v)).map(r=>({r,q:project(variantHead(r.actor_id,v)??new THREE.Vector3(NaN),vp)})).filter(x=>inside(x.q,sc));
   const shown=visibleReactions(onScreen.map(x=>x.r),v==='B'?Math.min(budget,2):budget,selectedActor),at=new Map(onScreen.map(x=>[x.r.actor_id,x.q]));
   bubbles[v].forEach((b,i)=>{
    const r=shown[i],q=r&&at.get(r.actor_id);
@@ -364,6 +383,12 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    b.dataset.actor=r.actor_id;b.setAttribute('aria-label',`${r.actor_id}: ${r.text}`);b.title=`${r.actor_id} · ${r.text}`;
    b.hidden=false;b.classList.toggle('is-selected',r.actor_id===selectedActor);b.style.translate=`${q.x}px ${q.y}px`;
   });
+  for(const e of runTagEls[v]){
+   const head=motion?.actorPosition(v,t,e.dataset.actor!);
+   if(!head){e.hidden=true;continue;}
+   const q=project(new THREE.Vector3(head[0],head[1]+.35,head[2]),vp);
+   e.hidden=!inside(q,sc);if(!e.hidden)e.style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-100%)`;
+  }
   const p=focusPose(v);rings[v].hidden=!p;
   if(p){const q=project(new THREE.Vector3(p.position[0],p.position[1]+p.dims[1]/2,p.position[2]),vp);rings[v].hidden=!inside(q,sc);rings[v].style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-50%)`;}
  }
@@ -535,10 +560,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   setLayoutPlan,installLayoutVariant:setLayoutPlan,
    setInventory,setMotion,
    setAutomation(next:boolean){
+    if(motion?.hasRun())next=false;
     if(next===automation)return;
     motion?.setAutomation(next);automation=next;if(!next)selectedRobot=null;
-    labels.B.innerHTML=next?'<b>C</b><span>Автоматизация · демонстрация</span>':'<b>B</b><span>После перестройки<small>Спокойный ритм</small></span>';
-    delete labelW.B;delete labelH.B;version++;draw();
+    if(!motion?.hasRun()){labels.B.innerHTML=next?'<b>C</b><span>Автоматизация · демонстрация</span>':'<b>B</b><span>После перестройки<small>Спокойный ритм</small></span>';delete labelW.B;delete labelH.B;}
+    version++;draw();
    },
    robotSnapshot:()=>motion?.robotSnapshot(t)??null,
    dispatcherSnapshot:()=>motion?.dispatcherSnapshot(t)??null,
@@ -550,8 +576,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    inventorySnapshot:()=>inventory?.snapshot()??null,
    motionSnapshot:()=>motion?.snapshot()??null,
    shiftSummary:(v:Variant)=>motion?.summary(v,t)??null,
-   setRun:(run:Parameters<TwinShiftScene['setRun']>[0])=>{motion?.setRun(run);version++;draw();},
-   runSummary:()=>motion?.runSummary(t)??null,
+   setRun:(run:Parameters<TwinShiftScene['setRun']>[0],v:Variant='A')=>{motion?.setRun(run,v);version++;draw();},
+   setRunMode:(on:boolean)=>{motion?.setRunMode(on);version++;draw();},
+   runSummary:(v:Variant='A')=>motion?.runSummary(t,v)??null,
+   runFrame:(v:Variant='A')=>motion?.runFrame(t,v)??null,
+   setVariantLabel,setRunActorTags,
    setShiftPlan:(plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null)=>{motion?.setPlan(plan,access);version++;draw();},
    shiftActor:(id:string)=>motion?.actorInfo(id)??null,
    shiftRoutes:()=>motion?.routeSummary()??null,

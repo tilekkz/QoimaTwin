@@ -2,6 +2,7 @@ import type {WarehouseLayout,XYZ} from '../warehouseTypes';
 import type {WorkerRole} from '../workerRoles';
 import {shiftPath,sampleShiftPath,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
 import type {ShiftCargoFrame,ShiftWorkerFrame} from './twinShift';
+import type {CoordinatorManifest,CoordinatorStatus} from '../kpi/runKpis';
 
 /** «Расчёт» mode: replays a stored backend V3 coordinator run. Every position and
  * counter comes from the run's own event journal (operation start/end ticks, route
@@ -35,6 +36,21 @@ export async function loadCoordinatorRun(runId:string,f:Fetcher=fetch,base='/api
  const [chunks,checkpoint]=await Promise.all([Promise.all(transport.event_chunks.map(c=>json(f,`${root}/files/${c.sha256}`) as Promise<CoordinatorEvent[]>)),json(f,`${root}/checkpoint?tick=${first.tick}`)]);
  const horizon=status?.observation_end_tick??null;
  return {run_id:runId,horizon_tick:typeof horizon==='number'?horizon:null,events:chunks.flat().sort((a,b)=>a.seq-b.seq),checkpoint:checkpoint.checkpoint};
+}
+export type LoadedCoordinatorRun={run:CoordinatorRunData;status:CoordinatorStatus|null;manifest:CoordinatorManifest|null};
+/** Loads a run plus its status and manifest with zero extra HTTP requests. */
+export async function loadCoordinatorRunWithMeta(runId:string,f:Fetcher=fetch,base='/api/v3/coordinator-runs'):Promise<LoadedCoordinatorRun>{
+ const root=`${base}/${runId}`,manifestUrl=`${root}/manifest`;
+ let status:CoordinatorStatus|null=null,manifest:CoordinatorManifest|null=null;
+ const run=await loadCoordinatorRun(runId,async url=>{
+  const res=await f(url);
+  if(res.ok&&(url===root||url===manifestUrl)){
+   try{const body=await res.clone().json();if(url===root)status=body as CoordinatorStatus;else manifest=body as CoordinatorManifest;}
+   catch{if(url===root)status=null;else manifest=null;}
+  }
+  return res;
+ },base);
+ return {run,status,manifest};
 }
 
 const ratio=(r:Rational)=>r.denominator?r.numerator/r.denominator:0;
@@ -119,6 +135,6 @@ export function createCoordinatorTimeline(run:CoordinatorRunData,geo:Coordinator
   return frame;
  }
  const lastS=Math.ceil(last/TICKS_PER_S),horizonS=run.horizon_tick?Math.ceil(run.horizon_tick/TICKS_PER_S):lastS;
- return {run_id:run.run_id,horizon_s:horizonS,last_event_s:lastS,sample,source_kind:'coordinator_run' as const};
+ return {run_id:run.run_id,horizon_s:horizonS,last_event_s:lastS,actors:actors.map(w=>({actor_id:w.actor_id,start_node:w.node})),sample,source_kind:'coordinator_run' as const};
 }
 export type CoordinatorTimeline=ReturnType<typeof createCoordinatorTimeline>;
