@@ -23,8 +23,12 @@
 
       <form id="kpi-form" class="kpi-form">
         <label>
-          Прогон расчёта
+          Прогон расчёта (A)
           <input id="kpi-run" name="run" placeholder="ID прогона" pattern="[A-Za-z0-9_\-]{1,128}" autocomplete="off" required/>
+        </label>
+        <label>
+          Прогон B (вариант для сравнения)
+          <input id="kpi-run-b" name="runB" placeholder="ID прогона B (опционально)" pattern="[A-Za-z0-9_\-]{1,128}" autocomplete="off"/>
         </label>
         <div class="kpi-row">
           <label>
@@ -41,7 +45,7 @@
         </div>
       </form>
 
-      <p id="kpi-status" class="kpi-status" role="status" aria-live="polite">Укажите ID прогона или откройте страницу с параметром ?run=…</p>
+      <p id="kpi-status" class="kpi-status" role="status" aria-live="polite">Укажите ID прогона или откройте страницу с параметром ?run=… (и ?runB=… для сравнения)</p>
 
       <fieldset class="kpi-thresholds">
         <legend>Пороги алертов <small>(задаёт пользователь)</small></legend>
@@ -102,11 +106,44 @@
           <p id="kpi-window" class="kpi-window"></p>
           <div class="kpi-head-links">
             <a id="kpi-3d" class="kpi-link" href="twin-v3.html">Открыть в 3D</a>
+            <a id="kpi-3d-b" class="kpi-link" href="twin-v3.html" hidden>Открыть B в 3D</a>
             <a id="kpi-fact" class="kpi-link" href="fact-v3.html">Прогноз и факт</a>
           </div>
         </div>
 
-        <section class="kpi-cards" aria-label="Сводные KPI">
+        <section id="kpi-compare" class="kpi-section kpi-compare" aria-labelledby="kpi-cmp-heading" hidden>
+          <div class="kpi-section-head">
+            <h2 id="kpi-cmp-heading">Сравнение вариантов склада (A и B)</h2>
+            <span id="kpi-cmp-badge" class="kpi-pill"></span>
+          </div>
+
+          <div id="kpi-cmp-banner" class="kpi-cmp-banner" role="alert" hidden>
+            <strong>Прогоны не полностью сопоставимы — Δ % для затронутых строк не вычисляется</strong>
+            <ul id="kpi-cmp-issues"></ul>
+          </div>
+
+          <div id="kpi-cmp-diff" class="kpi-cmp-diff" hidden>
+            <h3>Отличия варианта B от A</h3>
+            <ul id="kpi-cmp-diff-list"></ul>
+          </div>
+
+          <table id="kpi-cmp-table" class="kpi-table kpi-cmp-table" aria-label="Сравнение KPI прогонов A и B">
+            <thead>
+              <tr>
+                <th>KPI</th>
+                <th class="n" id="kpi-cmp-col-a">A</th>
+                <th class="n" id="kpi-cmp-col-b">B</th>
+                <th class="n">Δ (B−A)</th>
+                <th class="n">Δ %</th>
+              </tr>
+            </thead>
+            <tbody id="kpi-cmp-body"></tbody>
+          </table>
+        </section>
+
+        <p id="kpi-single-label" class="kpi-single-label" hidden>Детализация базового прогона A</p>
+
+        <section id="kpi-cards" class="kpi-cards" aria-label="Сводные KPI">
           <article class="kpi-card" data-kpi="arrived">
             <span class="kpi-card-label">Поступило заказов</span>
             <strong id="kpi-val-arrived" class="kpi-card-value">—</strong>
@@ -136,7 +173,7 @@
           </div>
           <div id="kpi-alerts-list" class="kpi-alerts"></div>
           <details id="kpi-materials-wrap" class="kpi-detail" hidden>
-            <summary>Наблюдения по пулам тары и упаковки (<code>observed.materials</code>)</summary>
+            <summary id="kpi-materials-summary">Наблюдения по пулам тары и упаковки (<code>observed.materials</code>)</summary>
             <p class="kpi-note">Справочно из <code>status.metrics.at_horizon.observed.materials</code>: время, когда в пуле не было свободной несвязанной пустой тары.</p>
             <table class="kpi-table">
               <thead><tr><th>Пул</th><th class="n">Время без свободной тары</th></tr></thead>
@@ -172,9 +209,9 @@
           </figure>
 
           <details class="kpi-detail">
-            <summary>Таблица по интервалам</summary>
+            <summary id="kpi-intervals-summary">Таблица по интервалам</summary>
             <table class="kpi-table">
-              <thead>
+              <thead id="kpi-intervals-head">
                 <tr>
                   <th>Интервал</th>
                   <th class="n">Поступило</th>

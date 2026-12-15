@@ -1,7 +1,8 @@
 /**
- * «KPI смены и алерты»: controller for one stored V3 coordinator run (?run=<id>).
- * Loads the run via loadCoordinatorRun + fetches /api/v3/coordinator-runs/<id> for status.metrics,
- * delegates all math to runKpis.ts, persists user thresholds in localStorage, and renders tables + SVG chart.
+ * «KPI смены и алерты»: controller for one or two stored V3 coordinator runs (?run=<A>&runB=<B>).
+ * Loads each run via loadCoordinatorRun + captures manifest and status.metrics with zero extra requests,
+ * delegates all math to runKpis.ts and compareKpis.ts, persists user thresholds in localStorage,
+ * and renders single-run KPIs, A/B comparison table, and SVG interval chart.
  */
 import './kpi.css';
 import { loadCoordinatorRun, TICKS_PER_S, type CoordinatorRunData } from '../twin/coordinatorRun';
@@ -13,11 +14,21 @@ import {
   normalizeThresholds,
   rationalValue,
   workKindLabel,
+  type CoordinatorManifest,
   type CoordinatorStatus,
   type KpiThresholds,
   type Rational,
   type RunKpiReport,
 } from './runKpis';
+import {
+  compareRuns,
+  formatCompareDelta,
+  formatCompareDeltaPct,
+  formatCompareValue,
+  type CompareKpiRow,
+  type CompareRunsReport,
+  type CompareUnit,
+} from './compareKpis';
 
 const STORAGE_KEY = 'qoima.v3.kpi.thresholds.v1';
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -27,6 +38,7 @@ const esc = (s: unknown) =>
   String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
 const runInput = $<HTMLInputElement>('kpi-run');
+const runBInput = $<HTMLInputElement>('kpi-run-b');
 const bucketSel = $<HTMLSelectElement>('kpi-bucket');
 const metricSel = $<HTMLSelectElement>('kpi-chart-metric');
 const statusEl = $('kpi-status');
@@ -131,85 +143,187 @@ function updateDefaultTags(th: KpiThresholds): void {
 }
 
 /* ---------- state & loading ---------- */
-let loaded: { run: CoordinatorRunData; status: CoordinatorStatus | null } | null = null;
+type LoadedRun = {
+  run: CoordinatorRunData;
+  status: CoordinatorStatus | null;
+  manifest: CoordinatorManifest | null;
+};
+
+let loadedA: LoadedRun | null = null;
+let loadedB: LoadedRun | null = null;
 let currentReport: RunKpiReport | null = null;
+let currentComparison: CompareRunsReport | null = null;
 let thresholds: KpiThresholds = loadSavedThresholds();
 let loadToken = 0;
 
 writeThresholdInputs(thresholds);
 
-async function loadRun(id: string): Promise<void> {
-  const trimmed = id.trim();
+async function fetchRunPayload(trimmed: string): Promise<LoadedRun> {
+  const statusUrl = `/api/v3/coordinator-runs/${trimmed}`;
+  const manifestUrl = `${statusUrl}/manifest`;
+  let status: CoordinatorStatus | null = null;
+  let manifest: CoordinatorManifest | null = null;
+  const run = await loadCoordinatorRun(trimmed, async (url) => {
+    const res = await fetch(url);
+    if (res.ok && (url === statusUrl || url === manifestUrl)) {
+      try {
+        const body = await res.clone().json();
+        if (url === statusUrl) status = body as CoordinatorStatus;
+        else manifest = body as CoordinatorManifest;
+      } catch {
+        if (url === statusUrl) status = null;
+        else manifest = null;
+      }
+    }
+    return res;
+  });
+  return { run, status, manifest };
+}
+
+function friendlyLoadError(e: unknown, id: string, label: string): string {
+  const msg = (e as Error).message;
+  if (msg === 'RUN_ID_INVALID') return `ID прогона${label}: только латиница, цифры, «_» и «-».`;
+  if (msg.startsWith('RUN_HTTP_404')) return `Прогон${label} «${id}» не найден.`;
+  if (msg.startsWith('RUN_HTTP_')) return `API ответил ошибкой (${msg.split(':')[0].slice(9)}) для прогона${label}.`;
+  return 'API недоступен. Запустите бэкенд и повторите.';
+}
+
+async function loadRuns(idA: string, idB = ''): Promise<void> {
+  const trimmedA = idA.trim();
+  const trimmedB = idB.trim();
   const mine = ++loadToken;
-  if (!trimmed) {
+  if (!trimmedA) {
     setStatus('Укажите ID прогона.', 'error');
     return;
   }
-  if (!RUN_ID_RE.test(trimmed)) {
+  if (!RUN_ID_RE.test(trimmedA)) {
     setStatus('ID прогона: только латиница, цифры, «_» и «-».', 'error');
     return;
   }
-  setStatus('Загружаем прогон…', 'busy');
+  if (trimmedB && !RUN_ID_RE.test(trimmedB)) {
+    setStatus('ID прогона B: только латиница, цифры, «_» и «-».', 'error');
+    return;
+  }
+  setStatus(trimmedB ? 'Загружаем прогоны A и B…' : 'Загружаем прогон…', 'busy');
   try {
-    const statusUrl = `/api/v3/coordinator-runs/${trimmed}`;
-    let status: CoordinatorStatus | null = null;
-    const run = await loadCoordinatorRun(trimmed, async (url) => {
-      const res = await fetch(url);
-      if (url === statusUrl && res.ok) {
-        try {
-          status = (await res.clone().json()) as CoordinatorStatus;
-        } catch {
-          status = null;
-        }
+    let nextA: LoadedRun;
+    let nextB: LoadedRun | null = null;
+    if (!trimmedB) {
+      try {
+        nextA = await fetchRunPayload(trimmedA);
+      } catch (e) {
+        if (mine !== loadToken) return;
+        setStatus(friendlyLoadError(e, trimmedA, ''), 'error');
+        return;
       }
-      return res;
-    });
+    } else if (trimmedB === trimmedA) {
+      try {
+        nextA = await fetchRunPayload(trimmedA);
+        nextB = nextA;
+      } catch (e) {
+        if (mine !== loadToken) return;
+        setStatus(friendlyLoadError(e, trimmedA, ' A'), 'error');
+        return;
+      }
+    } else {
+      const [resA, resB] = await Promise.allSettled([
+        fetchRunPayload(trimmedA),
+        fetchRunPayload(trimmedB),
+      ]);
+      if (mine !== loadToken) return;
+      if (resA.status === 'rejected') {
+        setStatus(friendlyLoadError(resA.reason, trimmedA, ' A'), 'error');
+        return;
+      }
+      if (resB.status === 'rejected') {
+        setStatus(friendlyLoadError(resB.reason, trimmedB, ' B'), 'error');
+        return;
+      }
+      nextA = resA.value;
+      nextB = resB.value;
+    }
     if (mine !== loadToken) return;
-    loaded = { run, status };
+    loadedA = nextA;
+    loadedB = nextB;
+
     const url = new URL(location.href);
-    if (url.searchParams.get('run') !== trimmed) {
-      url.searchParams.set('run', trimmed);
+    let urlChanged = false;
+    if (url.searchParams.get('run') !== trimmedA) {
+      url.searchParams.set('run', trimmedA);
+      urlChanged = true;
+    }
+    if (trimmedB) {
+      if (url.searchParams.get('runB') !== trimmedB) {
+        url.searchParams.set('runB', trimmedB);
+        urlChanged = true;
+      }
+    } else if (url.searchParams.has('runB')) {
+      url.searchParams.delete('runB');
+      urlChanged = true;
+    }
+    if (urlChanged) {
       history.replaceState(null, '', url.toString());
     }
-    setDataSource('run', `прогон ${trimmed.slice(0, 8)}`);
+
+    if (nextB) {
+      const badge = setDataSource('run', 'A и B');
+      badge.title = `Расчёт · прогоны ${trimmedA.slice(0, 8)} и ${trimmedB.slice(0, 8)}. ${badge.title}`;
+    } else {
+      const badge = setDataSource('run', `прогон ${trimmedA.slice(0, 8)}`);
+      badge.title = `Расчёт · прогон ${trimmedA}. ${badge.title}`;
+    }
     recomputeAndRender();
-    const r = currentReport!;
-    setStatus(
-      `Загружен прогон ${trimmed.slice(0, 12)}: окно ${r.horizonHms}, заказов ${r.orders.arrived} поступило / ${r.orders.shipped} отгружено${status ? '' : ' (ответ status недоступен — показаны данные из журнала событий)'}.`,
-    );
+
+    if (currentComparison) {
+      const c = currentComparison;
+      const cmpNote = c.comparability.comparable
+        ? 'прогоны сопоставимы'
+        : `ограниченная сопоставимость (${c.comparability.shortSummary})`;
+      setStatus(
+        `Сравнение A (${trimmedA.slice(0, 12)}) и B (${trimmedB.slice(0, 12)}): ${cmpNote}.`,
+      );
+    } else {
+      const r = currentReport!;
+      setStatus(
+        `Загружен прогон ${trimmedA.slice(0, 12)}: окно ${r.horizonHms}, заказов ${r.orders.arrived} поступило / ${r.orders.shipped} отгружено${nextA.status ? '' : ' (ответ status недоступен — показаны данные из журнала событий)'}.`,
+      );
+    }
   } catch (e) {
     if (mine !== loadToken) return;
-    const msg = (e as Error).message;
-    const friendly =
-      msg === 'RUN_ID_INVALID'
-        ? 'ID прогона: только латиница, цифры, «_» и «-».'
-        : msg.startsWith('RUN_HTTP_404')
-          ? `Прогон «${trimmed}» не найден.`
-          : msg.startsWith('RUN_HTTP_')
-            ? `API ответил ошибкой (${msg.split(':')[0].slice(9)}).`
-            : 'API недоступен. Запустите бэкенд и повторите.';
-    setStatus(friendly, 'error');
+    setStatus(friendlyLoadError(e, trimmedA, ''), 'error');
   }
 }
 
 function recomputeAndRender(): void {
-  if (!loaded) return;
-  currentReport = computeRunKpis(loaded.run, {
-    status: loaded.status,
-    thresholds,
-    bucketSec: Number(bucketSel.value) || 900,
-  });
-  render(currentReport);
+  if (!loadedA) return;
+  const bucketSec = Number(bucketSel.value) || 900;
+  if (loadedB) {
+    currentComparison = compareRuns(loadedA, loadedB, { thresholds, bucketSec });
+    currentReport = currentComparison.runA;
+    render(currentReport, currentComparison);
+  } else {
+    currentComparison = null;
+    currentReport = computeRunKpis(loadedA.run, {
+      status: loadedA.status,
+      thresholds,
+      bucketSec,
+    });
+    render(currentReport, null);
+  }
 }
 
 /* ---------- formatting ---------- */
-const fmtNum = (v: number | null | undefined, digits = 1) =>
-  v === null || v === undefined || !Number.isFinite(v)
-    ? '—'
-    : v.toLocaleString('ru-RU', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const fmtNum = (v: number | null | undefined, digits = 1) => {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  const abs = Math.abs(v).toLocaleString('ru-RU', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return v < 0 && /[1-9]/.test(abs) ? `−${abs}` : abs;
+};
 
-const fmtInt = (v: number | null | undefined) =>
-  v === null || v === undefined || !Number.isFinite(v) ? '—' : Math.round(v).toLocaleString('ru-RU');
+const fmtInt = (v: number | null | undefined) => {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  const rounded = Math.round(v);
+  return (rounded === 0 ? 0 : rounded).toLocaleString('ru-RU');
+};
 
 const fmtPct = (frac: number | null | undefined) =>
   frac === null || frac === undefined || !Number.isFinite(frac) ? '—' : `${fmtNum(frac * 100, 1)} %`;
@@ -232,16 +346,130 @@ const fmtIntervalClock = (sec: number) => {
 
 const dashHtml = (reason: string) => `—<span class="kpi-subcell">${esc(reason)}</span>`;
 
+function renderCompareCell(val: number | null, sub: string | null, reason: string | null, unit: CompareUnit): string {
+  if (val === null || !Number.isFinite(val)) return dashHtml(reason ?? 'нет данных');
+  const main = formatCompareValue(val, unit);
+  return sub ? `${esc(main)}<span class="kpi-subcell">${esc(sub)}</span>` : esc(main);
+}
+
+function renderComparison(cmp: CompareRunsReport | null): void {
+  const wrap = $('kpi-compare');
+  const singleLabel = $('kpi-single-label');
+  if (!cmp) {
+    wrap.hidden = true;
+    singleLabel.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  singleLabel.hidden = false;
+
+  const badge = $('kpi-cmp-badge');
+  if (cmp.comparability.comparable) {
+    badge.dataset.kind = 'ok';
+    badge.textContent = 'Сопоставимый прогон (одинаковый горизонт и заказы)';
+  } else {
+    badge.dataset.kind = 'unavailable';
+    badge.textContent = 'Ограниченная сопоставимость';
+  }
+
+  const banner = $('kpi-cmp-banner');
+  if (!cmp.comparability.comparable) {
+    banner.hidden = false;
+    $('kpi-cmp-issues').innerHTML = cmp.comparability.issues
+      .map((issue) => `<li data-issue-kind="${esc(issue.kind)}">${esc(issue.message)}</li>`)
+      .join('');
+  } else {
+    banner.hidden = true;
+    $('kpi-cmp-issues').innerHTML = '';
+  }
+
+  const diffWrap = $('kpi-cmp-diff');
+  if (cmp.variantDifferences.length > 0) {
+    diffWrap.hidden = false;
+    $('kpi-cmp-diff-list').innerHTML = cmp.variantDifferences
+      .map((d) => `<li data-diff-kind="${esc(d.kind)}"><strong>${esc(d.label)}:</strong> ${esc(d.detail)}</li>`)
+      .join('');
+  } else {
+    diffWrap.hidden = true;
+    $('kpi-cmp-diff-list').innerHTML = '';
+  }
+
+  $('kpi-cmp-col-a').textContent = `A · ${cmp.runA.runId.slice(0, 8)}`;
+  $('kpi-cmp-col-b').textContent = `B · ${cmp.runB.runId.slice(0, 8)}`;
+
+  const grouped: string[] = [];
+  let lastGroup: CompareKpiRow['group'] | null = null;
+  for (const row of cmp.rows) {
+    if (row.group !== lastGroup) {
+      lastGroup = row.group;
+      grouped.push(`<tr class="kpi-cmp-group"><th colspan="5">${esc(row.groupLabel)}</th></tr>`);
+    }
+    const cellA = renderCompareCell(row.valueA, row.subA, row.reasonA, row.unit);
+    const cellB = renderCompareCell(row.valueB, row.subB, row.reasonB, row.unit);
+    const deltaFmt =
+      row.delta !== null
+        ? formatCompareDelta(row.delta, row.unit, row.direction, cmp.comparability.comparable)
+        : null;
+    const cellDelta = deltaFmt ? esc(deltaFmt.text) : dashHtml(row.deltaReason ?? 'нет данных');
+    const deltaSentiment = deltaFmt ? deltaFmt.sentiment : 'neutral';
+    const deltaPctFmt =
+      row.deltaPct !== null
+        ? formatCompareDeltaPct(row.deltaPct, row.direction, cmp.comparability.comparable)
+        : null;
+    const cellPct = deltaPctFmt ? esc(deltaPctFmt.text) : dashHtml(row.deltaPctReason ?? 'нет данных');
+    const pctSentiment = deltaPctFmt && (!deltaFmt || !deltaFmt.isZero) ? deltaPctFmt.sentiment : 'neutral';
+    grouped.push(`<tr data-kpi-row="${esc(row.key)}">
+      <th scope="row">${esc(row.label)}</th>
+      <td class="n" data-col="a">${cellA}</td>
+      <td class="n" data-col="b">${cellB}</td>
+      <td class="n kpi-delta" data-col="delta" data-sentiment="${esc(deltaSentiment)}">${cellDelta}</td>
+      <td class="n kpi-delta" data-col="delta-pct" data-sentiment="${esc(pctSentiment)}">${cellPct}</td>
+    </tr>`);
+  }
+  $('kpi-cmp-body').innerHTML = grouped.join('');
+}
+
 /* ---------- render ---------- */
-function render(r: RunKpiReport): void {
+function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
   $('kpi-empty').hidden = true;
   $('kpi-result').hidden = false;
 
-  const completePart =
-    r.businessCompleteTick !== null ? ` · бизнес-завершение ${formatTickHms(r.businessCompleteTick)}` : '';
-  $('kpi-window').textContent = `Окно 00:00:00–${r.horizonHms}${completePart} · интервал ${Math.round(r.intervals.bucketSec / 60)} мин · прогон ${r.runId}`;
-  $<HTMLAnchorElement>('kpi-3d').href = `twin-v3.html?run=${encodeURIComponent(r.runId)}`;
+  const link3dA = $<HTMLAnchorElement>('kpi-3d');
+  const link3dB = $<HTMLAnchorElement>('kpi-3d-b');
+  if (cmp) {
+    $('kpi-window').textContent =
+      `A: ${cmp.runA.runId.slice(0, 12)} (00:00:00–${cmp.runA.horizonHms}) · B: ${cmp.runB.runId.slice(0, 12)} (00:00:00–${cmp.runB.horizonHms}) · интервал ${Math.round(r.intervals.bucketSec / 60)} мин`;
+    link3dA.textContent = 'Открыть A в 3D';
+    link3dA.href = `twin-v3.html?run=${encodeURIComponent(cmp.runA.runId)}`;
+    link3dB.hidden = false;
+    link3dB.textContent = 'Открыть B в 3D';
+    link3dB.href = `twin-v3.html?run=${encodeURIComponent(cmp.runB.runId)}`;
+  } else {
+    const completePart =
+      r.businessCompleteTick !== null ? ` · бизнес-завершение ${formatTickHms(r.businessCompleteTick)}` : '';
+    $('kpi-window').textContent = `Окно 00:00:00–${r.horizonHms}${completePart} · интервал ${Math.round(r.intervals.bucketSec / 60)} мин · прогон ${r.runId}`;
+    link3dA.textContent = 'Открыть в 3D';
+    link3dA.href = `twin-v3.html?run=${encodeURIComponent(r.runId)}`;
+    link3dB.hidden = true;
+  }
   $<HTMLAnchorElement>('kpi-fact').href = `fact-v3.html?run=${encodeURIComponent(r.runId)}`;
+
+  renderComparison(cmp);
+
+  const shortA = r.runId.slice(0, 8);
+  const runASuffix = cmp ? ` — прогон A (${shortA})` : '';
+  const intervalsSuffix = cmp ? ` — A (${shortA}) и B (${cmp.runB.runId.slice(0, 8)})` : '';
+  $('kpi-single-label').textContent = cmp
+    ? `Детализация базового прогона A (${shortA})`
+    : 'Детализация базового прогона A';
+  $('kpi-cards').setAttribute('aria-label', `Сводные KPI${runASuffix}`);
+  $('kpi-alerts-heading').textContent = `Алерты и ограничения модели${runASuffix}`;
+  $('kpi-materials-summary').innerHTML =
+    `Наблюдения по пулам тары и упаковки (<code>observed.materials</code>)${esc(runASuffix)}`;
+  $('kpi-intervals-summary').textContent = `Таблица по интервалам${intervalsSuffix}`;
+  $('kpi-roles-heading').textContent = `Загрузка по ролям${runASuffix}`;
+  $('kpi-ports-heading').textContent = `Занятость ворот (портов)${runASuffix}`;
+  $('kpi-belt-heading').textContent = `Нагрузка конвейера (ленты)${runASuffix}`;
 
   // 1. Summary KPI cards
   $('kpi-val-arrived').textContent = fmtInt(r.orders.arrived);
@@ -369,18 +597,58 @@ function render(r: RunKpiReport): void {
   }
 
   // 3. Interval chart & table
-  renderChart(r);
-  $('kpi-intervals').innerHTML = r.intervals.rows
-    .map(
-      (row) => `<tr>
-        <th scope="row">${fmtIntervalClock(row.startSec)}–${fmtIntervalClock(row.endSec)}</th>
-        <td class="n">${fmtInt(row.arrived)}</td>
-        <td class="n">${fmtInt(row.shipped)}</td>
-        <td class="n">${row.shippedPerHour !== null ? fmtNum(row.shippedPerHour, 1) : dashHtml('нулевое окно интервала')}</td>
-        <td class="n">${row.cycleMeanMin !== null ? fmtNum(row.cycleMeanMin, 2) : dashHtml('нет отгруженных заказов')}</td>
-      </tr>`,
-    )
-    .join('');
+  renderChart(r, cmp);
+  if (cmp) {
+    $('kpi-intervals-head').innerHTML = `<tr>
+      <th>Интервал</th>
+      <th class="n">Отгр. A</th>
+      <th class="n">Отгр. B</th>
+      <th class="n">Темп A, зак./ч</th>
+      <th class="n">Темп B, зак./ч</th>
+      <th class="n">Цикл A, мин</th>
+      <th class="n">Цикл B, мин</th>
+    </tr>`;
+    const rowsA = cmp.runA.intervals.rows;
+    const rowsB = cmp.runB.intervals.rows;
+    const count = Math.max(rowsA.length, rowsB.length);
+    const bucketSec = cmp.runA.intervals.bucketSec;
+    $('kpi-intervals').innerHTML = Array.from({ length: count }, (_, i) => {
+      const a = rowsA[i] ?? null;
+      const b = rowsB[i] ?? null;
+      const startSec = a?.startSec ?? b?.startSec ?? i * bucketSec;
+      const endSec = Math.max(a?.endSec ?? startSec, b?.endSec ?? startSec);
+      const cell = (v: number | null, fmt: (x: number) => string, missingSide: string, nullReason: string) =>
+        v !== null ? fmt(v) : dashHtml(missingSide ? `вне горизонта ${missingSide}` : nullReason);
+      return `<tr>
+        <th scope="row">${fmtIntervalClock(startSec)}–${fmtIntervalClock(endSec)}</th>
+        <td class="n">${a ? fmtInt(a.shipped) : dashHtml('вне горизонта A')}</td>
+        <td class="n">${b ? fmtInt(b.shipped) : dashHtml('вне горизонта B')}</td>
+        <td class="n">${cell(a?.shippedPerHour ?? null, (x) => fmtNum(x, 1), a ? '' : 'A', 'нулевое окно интервала')}</td>
+        <td class="n">${cell(b?.shippedPerHour ?? null, (x) => fmtNum(x, 1), b ? '' : 'B', 'нулевое окно интервала')}</td>
+        <td class="n">${cell(a?.cycleMeanMin ?? null, (x) => fmtNum(x, 2), a ? '' : 'A', 'нет отгруженных заказов')}</td>
+        <td class="n">${cell(b?.cycleMeanMin ?? null, (x) => fmtNum(x, 2), b ? '' : 'B', 'нет отгруженных заказов')}</td>
+      </tr>`;
+    }).join('');
+  } else {
+    $('kpi-intervals-head').innerHTML = `<tr>
+      <th>Интервал</th>
+      <th class="n">Поступило</th>
+      <th class="n">Отгружено</th>
+      <th class="n">Темп отгр., зак./ч</th>
+      <th class="n">Цикл ср., мин</th>
+    </tr>`;
+    $('kpi-intervals').innerHTML = r.intervals.rows
+      .map(
+        (row) => `<tr>
+          <th scope="row">${fmtIntervalClock(row.startSec)}–${fmtIntervalClock(row.endSec)}</th>
+          <td class="n">${fmtInt(row.arrived)}</td>
+          <td class="n">${fmtInt(row.shipped)}</td>
+          <td class="n">${row.shippedPerHour !== null ? fmtNum(row.shippedPerHour, 1) : dashHtml('нулевое окно интервала')}</td>
+          <td class="n">${row.cycleMeanMin !== null ? fmtNum(row.cycleMeanMin, 2) : dashHtml('нет отгруженных заказов')}</td>
+        </tr>`,
+      )
+      .join('');
+  }
 
   // 4. Role utilisation
   $('kpi-roles').innerHTML = r.roles.length
@@ -515,45 +783,139 @@ function niceStep(raw: number): number {
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
 }
 
-function renderChart(r: RunKpiReport): void {
+function renderChart(r: RunKpiReport, cmp: CompareRunsReport | null): void {
   const mode = metricSel.value as 'throughput' | 'shipped' | 'shipped_rate' | 'cycle';
-  const rows = r.intervals.rows;
   const svg = $('kpi-svg') as unknown as SVGSVGElement;
   const tip = $('kpi-tip');
   const legend = $('kpi-chart-legend');
   const subtitle = $('kpi-chart-subtitle');
 
-  const paired = mode === 'throughput';
-  const seriesA = rows.map((row) =>
-    mode === 'throughput' || mode === 'shipped'
-      ? row.shipped
-      : mode === 'shipped_rate'
-        ? row.shippedPerHour
-        : row.cycleMeanMin,
-  );
-  const seriesB = paired ? rows.map((row) => row.arrived) : null;
   const unit = mode === 'shipped_rate' ? 'зак./ч' : mode === 'cycle' ? 'мин' : 'шт.';
   const digits = mode === 'cycle' ? 2 : mode === 'shipped_rate' ? 1 : 0;
+  const nullReason = mode === 'cycle' ? 'нет отгруженных заказов' : 'нулевое окно интервала';
+  const fmtVal = (v: number | null, fallbackReason = nullReason) =>
+    v === null ? `— (${fallbackReason})` : `${fmtNum(v, digits)} ${unit}`;
 
-  subtitle.textContent = `Интервал ${Math.round(r.intervals.bucketSec / 60)} мин · ${rows.length} интерв.`;
-  legend.innerHTML = paired
-    ? '<span><i class="k-b"></i>Поступило</span><span><i class="k-a"></i>Отгружено</span>'
-    : `<span><i class="k-a"></i>${esc(metricSel.selectedOptions[0]?.textContent ?? '')}</span>`;
+  const pickVal = (row: RunKpiReport['intervals']['rows'][number] | null): number | null => {
+    if (!row) return null;
+    if (mode === 'throughput' || mode === 'shipped') return row.shipped;
+    if (mode === 'shipped_rate') return row.shippedPerHour;
+    return row.cycleMeanMin;
+  };
+
+  let n: number;
+  let labels: string[];
+  let startClocks: string[];
+  let barLeft: (number | null)[];
+  let barRight: (number | null)[] | null;
+  let leftCls: string;
+  let rightCls: string;
+  let ariaLabels: string[];
+  let tipHtmls: string[];
+
+  if (cmp) {
+    const rowsA = cmp.runA.intervals.rows;
+    const rowsB = cmp.runB.intervals.rows;
+    const bucketSec = cmp.runA.intervals.bucketSec;
+    n = Math.max(rowsA.length, rowsB.length);
+    const shortA = cmp.runA.runId.slice(0, 8);
+    const shortB = cmp.runB.runId.slice(0, 8);
+    const metricTitle =
+      mode === 'throughput' ? 'Отгружено (шт.)' : (metricSel.selectedOptions[0]?.textContent ?? '');
+    subtitle.textContent = `Сравнение A и B · ${metricTitle} · интервал ${Math.round(bucketSec / 60)} мин · ${n} интерв.`;
+    legend.innerHTML =
+      `<span><i class="k-a"></i>A (${esc(shortA)})</span><span><i class="k-b"></i>B (${esc(shortB)})</span>`;
+
+    labels = [];
+    startClocks = [];
+    barLeft = [];
+    barRight = [];
+    leftCls = 'b-a';
+    rightCls = 'b-b';
+    ariaLabels = [];
+    tipHtmls = [];
+
+    for (let i = 0; i < n; i++) {
+      const a = rowsA[i] ?? null;
+      const b = rowsB[i] ?? null;
+      const startSec = a?.startSec ?? b?.startSec ?? i * bucketSec;
+      const endSec = Math.max(a?.endSec ?? startSec, b?.endSec ?? startSec);
+      const lbl = `${fmtIntervalClock(startSec)}–${fmtIntervalClock(endSec)}`;
+      const vA = pickVal(a);
+      const vB = pickVal(b);
+      labels.push(lbl);
+      startClocks.push(fmtIntervalClock(startSec));
+      barLeft.push(vA);
+      barRight.push(vB);
+
+      const textA = a
+        ? mode === 'throughput'
+          ? `отгр. ${fmtVal(vA)}, поступ. ${fmtInt(a.arrived)} шт.`
+          : fmtVal(vA)
+        : '— (вне горизонта A)';
+      const textB = b
+        ? mode === 'throughput'
+          ? `отгр. ${fmtVal(vB)}, поступ. ${fmtInt(b.arrived)} шт.`
+          : fmtVal(vB)
+        : '— (вне горизонта B)';
+      ariaLabels.push(`${lbl}: A ${textA}, B ${textB}`);
+      tipHtmls.push(
+        `<b>${esc(lbl)}</b><span><i class="k-a"></i>A: ${esc(textA)}</span><span><i class="k-b"></i>B: ${esc(textB)}</span>`,
+      );
+    }
+  } else {
+    const rows = r.intervals.rows;
+    const paired = mode === 'throughput';
+    n = rows.length;
+    subtitle.textContent = `Интервал ${Math.round(r.intervals.bucketSec / 60)} мин · ${rows.length} интерв.`;
+    legend.innerHTML = paired
+      ? '<span><i class="k-b"></i>Поступило</span><span><i class="k-a"></i>Отгружено</span>'
+      : `<span><i class="k-a"></i>${esc(metricSel.selectedOptions[0]?.textContent ?? '')}</span>`;
+
+    labels = rows.map((row) => `${fmtIntervalClock(row.startSec)}–${fmtIntervalClock(row.endSec)}`);
+    startClocks = rows.map((row) => fmtIntervalClock(row.startSec));
+    const shippedSeries = rows.map((row) => pickVal(row));
+    if (paired) {
+      barLeft = rows.map((row) => row.arrived);
+      barRight = shippedSeries;
+      leftCls = 'b-b';
+      rightCls = 'b-a';
+    } else {
+      barLeft = shippedSeries;
+      barRight = null;
+      leftCls = 'b-a';
+      rightCls = 'b-b';
+    }
+    ariaLabels = rows.map((row, i) =>
+      paired
+        ? `${labels[i]}: поступило ${fmtVal(row.arrived)}, отгружено ${fmtVal(shippedSeries[i])}`
+        : `${labels[i]}: ${fmtVal(shippedSeries[i])}`,
+    );
+    tipHtmls = rows.map((row, i) =>
+      paired
+        ? `<b>${esc(labels[i])}</b><span><i class="k-b"></i>Поступило: ${esc(fmtVal(row.arrived))}</span><span><i class="k-a"></i>Отгружено: ${esc(fmtVal(shippedSeries[i]))}</span>`
+        : `<b>${esc(labels[i])}</b><span><i class="k-a"></i>${esc(fmtVal(shippedSeries[i]))}</span>`,
+    );
+  }
 
   const W = Math.max(320, svg.parentElement?.clientWidth || 640);
   const H = 250;
   const pad = { l: 48, r: 12, t: 12, b: 34 };
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('aria-label', `${metricSel.selectedOptions[0]?.textContent ?? 'Пропускная способность'} по интервалам`);
+  svg.setAttribute(
+    'aria-label',
+    cmp
+      ? `Сравнение A и B: ${metricSel.selectedOptions[0]?.textContent ?? 'Пропускная способность'} по интервалам`
+      : `${metricSel.selectedOptions[0]?.textContent ?? 'Пропускная способность'} по интервалам`,
+  );
   svg.replaceChildren();
   tip.hidden = true;
 
-  const allVals = [...seriesA, ...(seriesB ?? [])].filter((v): v is number => v !== null && Number.isFinite(v));
+  const allVals = [...barLeft, ...(barRight ?? [])].filter((v): v is number => v !== null && Number.isFinite(v));
   const maxVal = Math.max(1, ...allVals);
   const step = niceStep(maxVal / 4);
   const top = Math.ceil(maxVal / step) * step;
   const y = (v: number) => pad.t + (H - pad.t - pad.b) * (1 - v / top);
-  const n = rows.length;
   const band = (W - pad.l - pad.r) / Math.max(1, n);
 
   const el = (tag: string, attrs: Record<string, string | number>, text?: string) => {
@@ -581,30 +943,23 @@ function renderChart(r: RunKpiReport): void {
     el('path', { class: y0 - y1 < 0.5 ? `${cls} zero` : cls, d });
   };
 
-  rows.forEach((row, i) => {
+  for (let i = 0; i < n; i++) {
     const x0 = pad.l + i * band;
-    const label = `${fmtIntervalClock(row.startSec)}–${fmtIntervalClock(row.endSec)}`;
-    if (paired && seriesB) {
+    if (barRight !== null) {
       const group = Math.min(56, band * 0.7);
       const w = Math.max(2, (group - 2) / 2);
       const gx = x0 + (band - (w * 2 + 2)) / 2;
-      if (seriesB[i] !== null) drawBar(gx, w, seriesB[i]!, 'b-b');
-      if (seriesA[i] !== null) drawBar(gx + w + 2, w, seriesA[i]!, 'b-a');
+      if (barLeft[i] !== null) drawBar(gx, w, barLeft[i]!, leftCls);
+      if (barRight[i] !== null) drawBar(gx + w + 2, w, barRight[i]!, rightCls);
     } else {
       const w = Math.max(4, Math.min(40, band * 0.58));
       const gx = x0 + (band - w) / 2;
-      if (seriesA[i] !== null) drawBar(gx, w, seriesA[i]!, 'b-a');
+      if (barLeft[i] !== null) drawBar(gx, w, barLeft[i]!, leftCls);
     }
 
     if (i % every === 0) {
-      el('text', { x: x0 + band / 2, y: H - pad.b + 18, class: 'tick', 'text-anchor': 'middle' }, fmtIntervalClock(row.startSec));
+      el('text', { x: x0 + band / 2, y: H - pad.b + 18, class: 'tick', 'text-anchor': 'middle' }, startClocks[i]);
     }
-
-    const nullReason = mode === 'cycle' ? 'нет отгруженных заказов' : 'нулевое окно интервала';
-    const fmtVal = (v: number | null) => (v === null ? `— (${nullReason})` : `${fmtNum(v, digits)} ${unit}`);
-    const ariaText = paired && seriesB
-      ? `${label}: поступило ${fmtVal(seriesB[i])}, отгружено ${fmtVal(seriesA[i])}`
-      : `${label}: ${fmtVal(seriesA[i])}`;
 
     const hit = el('rect', {
       x: x0,
@@ -613,14 +968,13 @@ function renderChart(r: RunKpiReport): void {
       height: H - pad.t - pad.b,
       class: 'hit',
       tabindex: 0,
-      'aria-label': ariaText,
+      'aria-label': ariaLabels[i],
     });
 
+    const tipHtml = tipHtmls[i];
     const show = () => {
       tip.hidden = false;
-      tip.innerHTML = paired && seriesB
-        ? `<b>${esc(label)}</b><span><i class="k-b"></i>Поступило: ${esc(fmtVal(seriesB[i]))}</span><span><i class="k-a"></i>Отгружено: ${esc(fmtVal(seriesA[i]))}</span>`
-        : `<b>${esc(label)}</b><span><i class="k-a"></i>${esc(fmtVal(seriesA[i]))}</span>`;
+      tip.innerHTML = tipHtml;
       tip.style.left = `${Math.min(84, Math.max(16, ((x0 + band / 2) / W) * 100))}%`;
       hit.classList.add('on');
     };
@@ -632,18 +986,18 @@ function renderChart(r: RunKpiReport): void {
     hit.addEventListener('pointerleave', hide);
     hit.addEventListener('focus', show);
     hit.addEventListener('blur', hide);
-  });
+  }
 }
 
 /* ---------- events ---------- */
 $('kpi-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  void loadRun(runInput.value);
+  void loadRuns(runInput.value, runBInput.value);
 });
 
 bucketSel.addEventListener('change', () => recomputeAndRender());
 metricSel.addEventListener('change', () => {
-  if (currentReport) renderChart(currentReport);
+  if (currentReport) renderChart(currentReport, currentComparison);
 });
 
 const syncThresholdsFromInputs = (writeBack: boolean) => {
@@ -668,12 +1022,15 @@ $('kpi-reset').addEventListener('click', () => {
 });
 
 addEventListener('resize', () => {
-  if (currentReport) renderChart(currentReport);
+  if (currentReport) renderChart(currentReport, currentComparison);
 });
 
 /* ---------- initial URL bootstrap ---------- */
-const initialRun = new URL(location.href).searchParams.get('run')?.trim() ?? '';
-if (initialRun) {
-  runInput.value = initialRun;
-  void loadRun(initialRun);
+const initialParams = new URL(location.href).searchParams;
+const initialRun = initialParams.get('run')?.trim() ?? '';
+const initialRunB = initialParams.get('runB')?.trim() ?? '';
+if (initialRun) runInput.value = initialRun;
+if (initialRunB) runBInput.value = initialRunB;
+if (initialRun || initialRunB) {
+  void loadRuns(initialRun, initialRunB);
 }

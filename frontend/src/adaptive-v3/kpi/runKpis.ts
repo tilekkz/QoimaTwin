@@ -33,6 +33,13 @@ export type RawCoordinatorEvent = CoordinatorEvent & {
   unit_context?: {
     order_id?: string;
     port_id?: string;
+    picker_id?: string;
+    cart_id?: string;
+    station_id?: string;
+    shipper_id?: string;
+    source_node?: string;
+    intake_node?: string;
+    output_node?: string;
   } | null;
   receipt?: {
     wait_reason?: string | null;
@@ -87,6 +94,21 @@ export type BackendCycleMetric = {
   p95_ticks: Rational | null;
 };
 
+export type BackendActorLaborMetric = {
+  actor_id: string;
+  primary_role: string;
+  paid_ticks: number;
+  assigned_wait_ticks?: number;
+};
+
+export type BackendStationMetric = {
+  station_id: string;
+  packed_orders: number;
+  cleared_orders?: number;
+  service_fraction?: Rational | null;
+  bench_reserved_fraction?: Rational | null;
+};
+
 export type BackendMetricsSnapshot = {
   tick?: number;
   unit?: {
@@ -110,6 +132,7 @@ export type BackendMetricsSnapshot = {
     putaway_receipts?: number;
   };
   labor?: {
+    actors?: BackendActorLaborMetric[];
     paid_ticks: number;
     roster_paid_fraction: Rational | null;
     available_roster_paid_fraction: Rational | null;
@@ -121,17 +144,38 @@ export type BackendMetricsSnapshot = {
     transition_ticks?: number;
     unavailable_ticks?: number;
   };
+  resources?: {
+    worker_count?: number;
+    cart_count?: number;
+  };
   ports?: BackendPortMetric[];
   observed?: {
     belt?: BackendBeltMetric;
     materials?: BackendMaterialMetric[];
+    stations?: BackendStationMetric[];
+  };
+};
+
+export type CoordinatorManifest = {
+  run_id?: string;
+  transport?: {
+    engine_version?: string;
+    schema_version?: string;
+    transport_version?: string;
+    run_id?: string;
+    input_hash?: string;
+    registry_common_hash?: string;
   };
 };
 
 export type CoordinatorStatus = {
   run_id?: string;
+  native_run_id?: string;
   status?: string;
   staffing_status?: string;
+  input_hash?: string;
+  registry_common_hash?: string;
+  request_sha256?: string;
   observation_end_tick?: number | null;
   business_complete_tick?: number | null;
   resource_drained_tick?: number | null;
