@@ -10,7 +10,8 @@ export const TICKS_PER_S=1_000_000;
 type Rational={numerator:number;denominator:number};
 type Operation={kind:string;start_tick:number;planned_end_tick:number;source_node:string;target_node:string;cart_id:string|null;carrying_id:string|null;route:{node_ids:string[]}|null};
 type BeltPose={edge_id:string;progress:Rational};
-export type CoordinatorEvent={seq:number;tick:number;kind:string;actor_id:string|null;order_id:string|null;operation:Operation|null;belt_event:{job_id:string;kind:string;pose:BeltPose|null;planned_end_tick:number|null}|null};
+export type RoleView={intent_id:string;actor_id:string;departed_tick:number|null;activated_tick:number|null;return_started_tick:number|null;restored_tick:number|null};
+export type CoordinatorEvent={seq:number;tick:number;kind:string;actor_id:string|null;order_id:string|null;operation:Operation|null;role_view?:RoleView|null;belt_event:{job_id:string;kind:string;pose:BeltPose|null;planned_end_tick:number|null}|null};
 export type CoordinatorCheckpoint={tick:number;workers:{actor_id:string;node:string}[];carts:{cart_id:string;node:string}[]};
 /** horizon_tick: the run's observation_end_tick; playback stops there even if an operation plans past it. */
 export type CoordinatorRunData={run_id:string;horizon_tick:number|null;events:CoordinatorEvent[];checkpoint:CoordinatorCheckpoint};
@@ -37,7 +38,7 @@ export async function loadCoordinatorRun(runId:string,f:Fetcher=fetch,base='/api
 }
 
 const ratio=(r:Rational)=>r.denominator?r.numerator/r.denominator:0;
-const ROLE_BY_PREFIX:Record<string,WorkerRole>={P:'picker',K:'packer',R:'receiver',S:'shipper',F:'forklift_driver'};
+export const ROLE_BY_PREFIX:Record<string,WorkerRole>={P:'picker',K:'packer',R:'receiver',S:'shipper',F:'forklift_driver'};
 type Op={kind:string;start:number;end:number;source:string;target:string;cart:string|null;carrying:string|null;path:ShiftPath|null};
 type Key={tick:number;edge:string;u:number;moving:number|null;parcel:boolean};
 const upper=(xs:number[],t:number)=>{let lo=0,hi=xs.length;while(lo<hi){const m=(lo+hi)>>1;if(xs[m]<=t)lo=m+1;else hi=m;}return lo;};

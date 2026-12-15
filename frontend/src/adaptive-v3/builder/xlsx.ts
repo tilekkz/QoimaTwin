@@ -6,7 +6,7 @@
  * Regex XML parsing (not DOMParser) so the same code runs in the browser and in Node tests.
  */
 export type Cell=string|number|boolean|null;
-export type Sheet={name:string;rows:Cell[][]};
+export type Sheet={name:string;rows:Cell[][];date1904?:boolean;errors?:string[]};
 
 /* ---------- ZIP ---------- */
 const u16=(b:Uint8Array,o:number)=>b[o]|b[o+1]<<8;
@@ -58,27 +58,29 @@ const attr=(tag:string,name:string)=>{const m=tag.match(new RegExp(`\\s${name}="
 // Text runs only: <t>, never phonetic <rPh> hints.
 const texts=(xml:string)=>[...xml.replace(/<(?:\w+:)?rPh\b[\s\S]*?<\/(?:\w+:)?rPh>/g,'').matchAll(/<(?:\w+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?t>/g)].map(m=>unescape(m[1])).join('');
 const column=(ref:string)=>{let n=0;for(const ch of ref.replace(/\d+$/,''))n=n*26+ch.charCodeAt(0)-64;return n-1;};
-const letters=(i:number)=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s;};
+export const letters=(i:number)=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s;};
 
-export async function readXlsx(bytes:Uint8Array):Promise<Sheet[]>{
+export async function readXlsx(bytes:Uint8Array,fact=false):Promise<Sheet[]>{
  const files=await unzip(bytes),utf8=new TextDecoder(),part=(p:string)=>{const f=files.get(p);return f?utf8.decode(f):null;};
  const workbook=part('xl/workbook.xml');if(!workbook)throw Error('XLSX_NO_WORKBOOK');
+ const date1904=fact&&/^(1|true)$/.test(attr(workbook.match(/<(?:\w+:)?workbookPr\b[^>]*>/)?.[0]??'','date1904')??'');
  const rels=new Map([...(part('xl/_rels/workbook.xml.rels')??'').matchAll(/<(?:\w+:)?Relationship\b[^>]*>/g)].map(m=>[attr(m[0],'Id'),attr(m[0],'Target')]));
  const shared=[...(part('xl/sharedStrings.xml')??'').matchAll(/<(?:\w+:)?si\b[^>]*>([\s\S]*?)<\/(?:\w+:)?si>/g)].map(m=>texts(m[1]));
  return [...workbook.matchAll(/<(?:\w+:)?sheet\b[^>]*>/g)].map(m=>{
   const name=attr(m[0],'name')!,target=rels.get(attr(m[0],'r:id'))??'';
   const xml=part(target.startsWith('/')?target.slice(1):'xl/'+target.replace(/^\.\//,''));if(!xml)throw Error('XLSX_NO_SHEET:'+name);
-  const rows:Cell[][]=[];
+  const rows:Cell[][]=[],errors:string[]=[];
   for(const r of xml.matchAll(/<(?:\w+:)?row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?row>)/g)){
    const index=Number(attr(r[1],'r')??rows.length+1)-1,row:Cell[]=[];
    for(const c of (r[2]??'').matchAll(/<(?:\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g)){
     const ref=attr(c[1],'r'),type=attr(c[1],'t')??'n',body=c[2]??'',v=body.match(/<(?:\w+:)?v>([\s\S]*?)<\/(?:\w+:)?v>/)?.[1];
-    const value:Cell=type==='s'?shared[Number(v)]??null:type==='inlineStr'?texts(body):type==='str'?unescape(v??''):type==='b'?v==='1':type==='e'?null:v==null?null:Number(v);
+    if(fact&&type==='e')errors.push(`${name}!${ref??letters(row.length)+(index+1)}: ${unescape(v??'ошибка Excel')}.`);
+    const value:Cell=fact&&type==='d'?unescape(v??'').replace(/^(\d{4}-\d{2}-\d{2})$/,'$1 00:00'):type==='s'?shared[Number(v)]??null:type==='inlineStr'?texts(body):type==='str'?unescape(v??''):type==='b'?v==='1':type==='e'?null:v==null?null:Number(v);
     row[ref?column(ref):row.length]=value;
    }
    rows[index]=Array.from(row,x=>x??null);
   }
-  return {name,rows:Array.from(rows,x=>x??[])};
+  return {name,rows:Array.from(rows,x=>x??[]),...(date1904?{date1904:true}:{}),...(errors.length?{errors}:{})};
  });
 }
 

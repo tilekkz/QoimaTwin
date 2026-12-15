@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="UTF-8"/>
+<meta name="qoima-data-source" content="run"><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#E9EFEC"/><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%230E8076'/%3E%3Ccircle cx='20' cy='19' r='9' fill='none' stroke='white' stroke-width='3.4'/%3E%3Cpath d='M24 23l6 6' stroke='white' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E"/><title>Прогноз против факта · QoimaTwin V3</title></head>
+<body>
+  <header class="site-header"><a class="brand" href="home-v3.html"><span class="brand-mark" aria-hidden="true">Q</span><span><strong>QoimaTwin</strong><small>Прогноз и факт / V3</small></span></a></header>
+  <main id="fact" class="fc">
+    <aside class="fc-side" aria-label="Данные">
+      <h1>Прогноз против факта</h1>
+      <p class="fc-lead">Прогноз — прогон расчёта V3. Факт — выгрузка смены из WMS. Обе стороны считаются одним кодом, по интервалам смены.</p>
+      <form id="fc-form" class="fc-form">
+        <label>Прогон расчёта <input id="fc-run" placeholder="ID прогона" pattern="[A-Za-z0-9_\-]{1,128}" autocomplete="off" required/></label>
+        <label>Факт смены (.xlsx) <input id="fc-file" type="file" accept=".xlsx" required/></label>
+        <div class="fc-row">
+          <label>Дата смены <input id="fc-date" type="date"/></label>
+          <label>Интервал <select id="fc-bucket"><option value="900">15 мин</option><option value="1800">30 мин</option><option value="3600" selected>1 час</option></select></label>
+        </div>
+        <div class="fc-row">
+          <label>Начало смены <input id="fc-start" type="time"/></label>
+          <label>Конец смены <input id="fc-end" type="time"/></label>
+        </div>
+        <div class="fc-actions"><button type="submit">Сравнить</button><button id="fc-template" type="button" class="fc-link">Шаблон Excel</button></div>
+      </form>
+      <p id="fc-status" class="fc-status" role="status" aria-live="polite">Укажите прогон и файл факта.</p>
+      <details class="fc-how">
+        <summary>Как считается</summary>
+        <p>Для каждого интервала: сколько заказов поступило и отгружено, среднее время от поступления до отгрузки у отгруженных в нём заказов и загрузка каждой роли — время заданий ÷ (люди роли × длина интервала).</p>
+        <p><b>WAPE</b> = Σ|прогноз − факт| ÷ Σ|факт| по интервалам, где есть обе величины. 0 % — полное совпадение.</p>
+        <p>Сравнивается только время, которое покрывают обе стороны. «Поступило заказов» показывает, на тех ли входных заказах считался прогноз: если здесь большое расхождение, остальные показатели сравнивать рано.</p>
+        <p>Если начало смены не указано, оно берётся по часу первого поступившего заказа. Время считается по местным часам без сезонных переводов стрелок (в Казахстане с 2005 года нет перехода на летнее время).</p>
+      </details>
+    </aside>
+    <section class="fc-main" aria-label="Результат">
+      <p id="fc-empty" class="fc-empty">Здесь появится сравнение: таблица показателей с WAPE и график по интервалам.</p>
+      <div id="fc-result" hidden>
+        <div class="fc-head"><p id="fc-window" class="fc-window"></p><a id="fc-3d" class="fc-link" href="twin-v3.html">Открыть прогон в 3D</a></div>
+        <table class="fc-table" aria-label="Показатели">
+          <thead><tr><th>Показатель</th><th class="n">Прогноз</th><th class="n">Факт</th><th class="n">WAPE</th></tr></thead>
+          <tbody id="fc-summary"></tbody>
+        </table>
+        <figure class="fc-chart">
+          <figcaption><strong id="fc-chart-title"></strong><span class="fc-legend"><i class="k-forecast"></i>Прогноз <i class="k-fact"></i>Факт</span></figcaption>
+          <div class="fc-plot"><svg id="fc-svg" role="img"></svg><div id="fc-tip" class="fc-tip" hidden></div></div>
+        </figure>
+        <details class="fc-detail"><summary>Таблица по интервалам</summary><table class="fc-table"><thead><tr><th>Интервал</th><th class="n">Прогноз</th><th class="n">Факт</th><th class="n">Разница</th></tr></thead><tbody id="fc-intervals"></tbody></table></details>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/src/adaptive-v3/fact/factPage.ts"></script>
+  <script type="module" src="/src/adaptive-v3/shell/shell.ts"></script>
+</body>
+</html>

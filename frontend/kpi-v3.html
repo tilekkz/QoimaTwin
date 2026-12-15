@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="qoima-data-source" content="run"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta name="theme-color" content="#E9EFEC"/>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%230E8076'/%3E%3Ccircle cx='20' cy='19' r='9' fill='none' stroke='white' stroke-width='3.4'/%3E%3Cpath d='M24 23l6 6' stroke='white' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E"/>
+  <title>KPI смены и алерты · QoimaTwin V3</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="home-v3.html">
+      <span class="brand-mark" aria-hidden="true">Q</span>
+      <span><strong>QoimaTwin</strong><small>KPI смены и алерты / V3</small></span>
+    </a>
+  </header>
+
+  <main id="kpi" class="kpi">
+    <aside class="kpi-side" aria-label="Параметры и пороги">
+      <h1>KPI смены и алерты</h1>
+      <p class="kpi-lead">Показатели сохранённого прогона V3-координатора и срабатывания по порогам. Все числа вычислены из журнала событий и <code>status.metrics</code>; отсутствующие данные показаны как «—».</p>
+
+      <form id="kpi-form" class="kpi-form">
+        <label>
+          Прогон расчёта
+          <input id="kpi-run" name="run" placeholder="ID прогона" pattern="[A-Za-z0-9_\-]{1,128}" autocomplete="off" required/>
+        </label>
+        <div class="kpi-row">
+          <label>
+            Интервал графика
+            <select id="kpi-bucket">
+              <option value="900" selected>15 мин</option>
+              <option value="1800">30 мин</option>
+              <option value="3600">1 час</option>
+            </select>
+          </label>
+          <div class="kpi-submit-wrap">
+            <button type="submit">Показать</button>
+          </div>
+        </div>
+      </form>
+
+      <p id="kpi-status" class="kpi-status" role="status" aria-live="polite">Укажите ID прогона или откройте страницу с параметром ?run=…</p>
+
+      <fieldset class="kpi-thresholds">
+        <legend>Пороги алертов <small>(задаёт пользователь)</small></legend>
+        <p class="kpi-th-note">В бэкенде V3 нет встроенных порогов алертов, планов и норм min/max. Стартовые значения можно менять; настройки сохраняются в этом браузере.</p>
+
+        <div class="kpi-th-grid">
+          <label>
+            <span>Очередь выдачи / приёмки (≥ шт.)</span>
+            <input id="th-queue" type="number" min="1" step="1" value="3"/>
+            <small class="kpi-th-tag" data-default-tag="maxQueue">по умолчанию: 3</small>
+          </label>
+          <label>
+            <span>Ожидание на воротах (&gt; с)</span>
+            <input id="th-gate-wait" type="number" min="0" step="1" value="60"/>
+            <small class="kpi-th-tag" data-default-tag="maxGateWaitSec">по умолчанию: 60 с</small>
+          </label>
+          <label>
+            <span>Backlog незавершённых (≥ зак.)</span>
+            <input id="th-backlog" type="number" min="1" step="1" value="5"/>
+            <small class="kpi-th-tag" data-default-tag="maxBacklog">по умолчанию: 5</small>
+          </label>
+          <label>
+            <span>Остаток в ячейке отбора (≤ шт.)</span>
+            <input id="th-slot" type="number" min="0" step="1" value="0"/>
+            <small class="kpi-th-tag" data-default-tag="minSlotUnits">по умолчанию: 0</small>
+          </label>
+          <label>
+            <span>Цель темпа отгрузки (зак./ч)</span>
+            <input id="th-rate" type="number" min="0.1" step="0.5" placeholder="выкл."/>
+            <small class="kpi-th-tag" data-default-tag="targetOrdersPerHour">по умолчанию: выкл.</small>
+          </label>
+          <label>
+            <span>Порог цикла заказа (мин)</span>
+            <input id="th-cycle" type="number" min="0.1" step="0.5" placeholder="выкл."/>
+            <small class="kpi-th-tag" data-default-tag="targetCycleMin">по умолчанию: выкл.</small>
+          </label>
+        </div>
+
+        <div class="kpi-th-actions">
+          <button id="kpi-reset" type="button" class="kpi-btn-ghost">Сбросить</button>
+        </div>
+      </fieldset>
+
+      <details class="kpi-how">
+        <summary>Как считается</summary>
+        <p><b>Цикл заказа</b>: время от <code>order_arrived</code> / <code>whole_arrived</code> до <code>shipped</code> / <code>whole_shipped</code>. P95 — линейная интерполяция по индексу <code>0,95·(n−1)</code>, как в бэкенде <code>coordinator_metrics_values.py</code>.</p>
+        <p><b>Загрузка по ролям</b>: по штату из событий (<code>recordFromRun</code>: время операций ÷ (люди роли × окно)) и отдельно <code>status.metrics.at_horizon.labor.role_paid_fraction</code> — по данным расчёта, эффективная роль с учётом доступного времени.</p>
+        <p><b>Ворота и лента</b>: дроби обслуживания и резервирования из <code>status.metrics.at_horizon.ports</code> (в формате числитель/знаменатель) и нагрузка ленты из <code>status.metrics.at_horizon.observed.belt</code>.</p>
+        <p><b>Ограничения V3</b>: в модели нет внешней очереди машин, планового графика/дедлайнов заказов и норм min/max с автопополнением. Если в прогоне нет событий приёмки или целых ГЕ, это явно указано вместо «нет алертов».</p>
+      </details>
+    </aside>
+
+    <section class="kpi-main" aria-label="Показатели и алерты">
+      <p id="kpi-empty" class="kpi-empty">Загрузите прогон V3, чтобы увидеть KPI смены, график пропускной способности и эпизоды алертов.</p>
+
+      <div id="kpi-result" hidden>
+        <div class="kpi-head">
+          <p id="kpi-window" class="kpi-window"></p>
+          <div class="kpi-head-links">
+            <a id="kpi-3d" class="kpi-link" href="twin-v3.html">Открыть в 3D</a>
+            <a id="kpi-fact" class="kpi-link" href="fact-v3.html">Прогноз и факт</a>
+          </div>
+        </div>
+
+        <section class="kpi-cards" aria-label="Сводные KPI">
+          <article class="kpi-card" data-kpi="arrived">
+            <span class="kpi-card-label">Поступило заказов</span>
+            <strong id="kpi-val-arrived" class="kpi-card-value">—</strong>
+            <span id="kpi-sub-arrived" class="kpi-card-sub"></span>
+          </article>
+          <article class="kpi-card" data-kpi="shipped">
+            <span class="kpi-card-label">Отгружено заказов</span>
+            <strong id="kpi-val-shipped" class="kpi-card-value">—</strong>
+            <span id="kpi-sub-shipped" class="kpi-card-sub"></span>
+          </article>
+          <article class="kpi-card" data-kpi="cycle">
+            <span class="kpi-card-label">Цикл заказа (средн. / P95)</span>
+            <strong id="kpi-val-cycle" class="kpi-card-value">—</strong>
+            <span id="kpi-sub-cycle" class="kpi-card-sub"></span>
+          </article>
+          <article class="kpi-card" data-kpi="alerts">
+            <span class="kpi-card-label">Эпизоды алертов</span>
+            <strong id="kpi-val-alerts" class="kpi-card-value">—</strong>
+            <span id="kpi-sub-alerts" class="kpi-card-sub"></span>
+          </article>
+        </section>
+
+        <section class="kpi-section" aria-labelledby="kpi-alerts-heading">
+          <div class="kpi-section-head">
+            <h2 id="kpi-alerts-heading">Алерты и ограничения модели</h2>
+            <span id="kpi-alerts-badge" class="kpi-pill"></span>
+          </div>
+          <div id="kpi-alerts-list" class="kpi-alerts"></div>
+          <details id="kpi-materials-wrap" class="kpi-detail" hidden>
+            <summary>Наблюдения по пулам тары и упаковки (<code>observed.materials</code>)</summary>
+            <p class="kpi-note">Справочно из <code>status.metrics.at_horizon.observed.materials</code>: время, когда в пуле не было свободной несвязанной пустой тары.</p>
+            <table class="kpi-table">
+              <thead><tr><th>Пул</th><th class="n">Время без свободной тары</th></tr></thead>
+              <tbody id="kpi-materials-body"></tbody>
+            </table>
+          </details>
+        </section>
+
+        <section class="kpi-section" aria-labelledby="kpi-chart-heading">
+          <figure class="kpi-chart">
+            <figcaption>
+              <div>
+                <h2 id="kpi-chart-heading">Пропускная способность по интервалам</h2>
+                <span id="kpi-chart-subtitle" class="kpi-muted"></span>
+              </div>
+              <div class="kpi-chart-controls">
+                <label class="kpi-inline-label">
+                  Показатель
+                  <select id="kpi-chart-metric">
+                    <option value="throughput" selected>Поступило и отгружено (шт.)</option>
+                    <option value="shipped">Отгружено заказов (шт.)</option>
+                    <option value="shipped_rate">Темп отгрузки (зак./ч)</option>
+                    <option value="cycle">Средний цикл заказа (мин)</option>
+                  </select>
+                </label>
+                <span id="kpi-chart-legend" class="kpi-legend"></span>
+              </div>
+            </figcaption>
+            <div class="kpi-plot">
+              <svg id="kpi-svg" role="img" aria-label="График по интервалам"></svg>
+              <div id="kpi-tip" class="kpi-tip" hidden></div>
+            </div>
+          </figure>
+
+          <details class="kpi-detail">
+            <summary>Таблица по интервалам</summary>
+            <table class="kpi-table">
+              <thead>
+                <tr>
+                  <th>Интервал</th>
+                  <th class="n">Поступило</th>
+                  <th class="n">Отгружено</th>
+                  <th class="n">Темп отгр., зак./ч</th>
+                  <th class="n">Цикл ср., мин</th>
+                </tr>
+              </thead>
+              <tbody id="kpi-intervals"></tbody>
+            </table>
+          </details>
+        </section>
+
+        <section class="kpi-section" aria-labelledby="kpi-roles-heading">
+          <div class="kpi-section-head">
+            <h2 id="kpi-roles-heading">Загрузка по ролям</h2>
+            <span class="kpi-muted">Штат из <code>recordFromRun</code> и эффективная роль из <code>status.metrics</code></span>
+          </div>
+          <table class="kpi-table" aria-label="Загрузка по ролям">
+            <thead>
+              <tr>
+                <th>Роль</th>
+                <th class="n">Штат</th>
+                <th class="n">Отработано</th>
+                <th class="n">Загрузка (штат, из событий)</th>
+                <th class="n">По данным расчёта, эффективная роль</th>
+              </tr>
+            </thead>
+            <tbody id="kpi-roles"></tbody>
+          </table>
+        </section>
+
+        <section class="kpi-grid-2">
+          <div class="kpi-section" aria-labelledby="kpi-ports-heading">
+            <div class="kpi-section-head">
+              <h2 id="kpi-ports-heading">Занятость ворот (портов)</h2>
+            </div>
+            <p id="kpi-ports-note" class="kpi-note"></p>
+            <table class="kpi-table" aria-label="Занятость ворот">
+              <thead>
+                <tr>
+                  <th>Ворота</th>
+                  <th>Поток</th>
+                  <th class="n">Обслуживание</th>
+                  <th class="n">Резервирование</th>
+                  <th class="n">Зад. / Ед.</th>
+                </tr>
+              </thead>
+              <tbody id="kpi-ports"></tbody>
+            </table>
+          </div>
+
+          <div class="kpi-section" aria-labelledby="kpi-belt-heading">
+            <div class="kpi-section-head">
+              <h2 id="kpi-belt-heading">Нагрузка конвейера (ленты)</h2>
+            </div>
+            <table class="kpi-table" aria-label="Нагрузка ленты">
+              <tbody id="kpi-belt"></tbody>
+            </table>
+            <ul id="kpi-belt-notes" class="kpi-notes-list"></ul>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/src/adaptive-v3/kpi/kpiPage.ts"></script>
+  <script type="module" src="/src/adaptive-v3/shell/shell.ts"></script>
+</body>
+</html>
