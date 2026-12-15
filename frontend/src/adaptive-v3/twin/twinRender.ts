@@ -168,7 +168,25 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   bubbles[v]=Array.from({length:BUDGET_MAX},()=>{const b=document.createElement('button');b.type='button';b.className='tw-bubble';b.hidden=true;b.addEventListener('click',()=>{if(b.dataset.actor)onBubble(b.dataset.actor,v);});el.append(b);return b;});
  }
  const labelW:Partial<Record<Variant,number>>={},labelH:Partial<Record<Variant,number>>={};
+ const runTags:Record<Variant,RunActorTag[]>={A:[],B:[]};
  const runTagEls:Record<Variant,HTMLElement[]>={A:[],B:[]};
+ const runTagSize=new Map<string,[number,number]>();
+ const byActorId=(a:RunActorTag,b:RunActorTag)=>a.actor_id<b.actor_id?-1:a.actor_id>b.actor_id?1:0;
+ function clusterTag(items:RunActorTag[]):{actor:string;label:string;kind:RunActorTag['kind']}{
+  if(items.length===1)return {actor:items[0].actor_id,label:items[0].label,kind:items[0].kind};
+  const allOnly=items.every(x=>x.kind==='only'),suffix=allOnly&&items[0].label.startsWith(items[0].actor_id)?items[0].label.slice(items[0].actor_id.length):'';
+  const label=allOnly&&suffix&&items.every(x=>x.label===x.actor_id+suffix)?`${items.map(x=>x.actor_id).join(' · ')}${suffix}`:items.map(x=>x.label).join(' · ');
+  return {actor:items.map(x=>x.actor_id).join(','),label,kind:items.some(x=>x.kind==='only')?'only':'diff'};
+ }
+ function measureTag(el:HTMLElement,label:string,kind:RunActorTag['kind']):[number,number]{
+  const key=`${kind}:${label}`,cached=runTagSize.get(key);if(cached)return cached;
+  const wasHidden=el.hidden,prevText=el.textContent,prevKind=el.dataset.kind;
+  el.dataset.kind=kind;el.textContent=label;el.hidden=false;
+  const r=el.getBoundingClientRect(),dim:[number,number]=[r.width||el.offsetWidth||48,r.height||el.offsetHeight||20];
+  el.hidden=wasHidden;el.textContent=prevText??'';if(prevKind===undefined)delete el.dataset.kind;else el.dataset.kind=prevKind;
+  if(r.width>0&&r.height>0)runTagSize.set(key,dim);
+  return dim;
+ }
  function setVariantLabel(v:Variant,code:string,title:string,subtitle=''){
   const b=document.createElement('b');b.textContent=code;
   const span=document.createElement('span');span.textContent=title;
@@ -176,11 +194,12 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   labels[v].replaceChildren(b,span);delete labelW[v];delete labelH[v];draw();
  }
  function setRunActorTags(tags:RunActorTag[]){
+  runTagSize.clear();
   for(const v of ['A','B'] as Variant[]){
    for(const e of runTagEls[v])e.remove();
    runTagEls[v]=[];
-   for(const tag of tags){
-    if(tag.variant!==v)continue;
+   runTags[v]=tags.filter(tag=>tag.variant===v).sort(byActorId);
+   for(const tag of runTags[v]){
     const e=document.createElement('span');e.className='tw-actor-tag';e.dataset.actor=tag.actor_id;e.dataset.kind=tag.kind;e.textContent=tag.label;e.hidden=true;layers[v].append(e);runTagEls[v].push(e);
    }
   }
@@ -383,11 +402,38 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    b.dataset.actor=r.actor_id;b.setAttribute('aria-label',`${r.actor_id}: ${r.text}`);b.title=`${r.actor_id} · ${r.text}`;
    b.hidden=false;b.classList.toggle('is-selected',r.actor_id===selectedActor);b.style.translate=`${q.x}px ${q.y}px`;
   });
-  for(const e of runTagEls[v]){
-   const head=motion?.actorPosition(v,t,e.dataset.actor!);
-   if(!head){e.hidden=true;continue;}
-   const q=project(new THREE.Vector3(head[0],head[1]+.35,head[2]),vp);
-   e.hidden=!inside(q,sc);if(!e.hidden)e.style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-100%)`;
+  const tagEls=runTagEls[v];
+  if(tagEls.length){
+   const probe=tagEls[0];
+   const clusters:{items:RunActorTag[];sx:number;sy:number;x:number;y:number;w:number;h:number;meta:ReturnType<typeof clusterTag>}[]=[];
+   for(const tag of runTags[v]){
+    const head=motion?.actorPosition(v,t,tag.actor_id);if(!head)continue;
+    const q=project(new THREE.Vector3(head[0],head[1]+.35,head[2]),vp);if(!inside(q,sc))continue;
+    const meta=clusterTag([tag]),[w,h]=measureTag(probe,meta.label,meta.kind);
+    clusters.push({items:[tag],sx:q.x,sy:q.y,x:q.x,y:q.y,w,h,meta});
+   }
+   let merged=true;
+   while(merged){
+    merged=false;
+    for(let i=0;i<clusters.length&&!merged;i++){
+     for(let j=i+1;j<clusters.length;j++){
+      const a=clusters[i],b=clusters[j];
+      if(Math.abs(a.x-b.x)<(a.w+b.w)/2+1&&Math.abs((a.y-a.h/2)-(b.y-b.h/2))<(a.h+b.h)/2+1){
+       const items=[...a.items,...b.items].sort(byActorId),sx=a.sx+b.sx,sy=a.sy+b.sy,meta=clusterTag(items),[w,h]=measureTag(probe,meta.label,meta.kind);
+       clusters[i]={items,sx,sy,x:sx/items.length,y:sy/items.length,w,h,meta};
+       clusters.splice(j,1);merged=true;break;
+      }
+     }
+    }
+   }
+   for(let i=0;i<tagEls.length;i++){
+    const e=tagEls[i],c=clusters[i];
+    if(!c){e.hidden=true;delete e.dataset.actor;continue;}
+    if(e.dataset.actor!==c.meta.actor)e.dataset.actor=c.meta.actor;
+    if(e.dataset.kind!==c.meta.kind)e.dataset.kind=c.meta.kind;
+    if(e.textContent!==c.meta.label)e.textContent=c.meta.label;
+    e.hidden=false;e.style.transform=`translate(${c.x}px,${c.y}px) translate(-50%,-100%)`;
+   }
   }
   const p=focusPose(v);rings[v].hidden=!p;
   if(p){const q=project(new THREE.Vector3(p.position[0],p.position[1]+p.dims[1]/2,p.position[2]),vp);rings[v].hidden=!inside(q,sc);rings[v].style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-50%)`;}

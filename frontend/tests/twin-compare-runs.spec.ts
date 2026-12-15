@@ -174,26 +174,54 @@ test('2-3. twin-v3 dual real-run comparison: t=0 visual diffs, full seek parity 
     expect(Math.hypot(a.x - b.x, a.z - b.z), `${id} start separation`).toBeGreaterThan(5);
   }
 
-  // Wait for projected 3D actor tags to render and verify no backdrop-filter
+  // Wait for projected 3D actor tags to render and verify no backdrop-filter or overlap
   await expect(page.locator('.tw-layer[data-variant="B"] .tw-actor-tag[data-actor="S02"]')).toBeVisible({
     timeout: 30_000,
   });
-  const tagsInfo = await page.evaluate(() => {
-    const readLayer = (v: 'A' | 'B') =>
-      [...document.querySelectorAll<HTMLElement>(`.tw-layer[data-variant="${v}"] .tw-actor-tag`)].map((el) => ({
-        actor: el.dataset.actor,
-        text: el.textContent,
-        hidden: el.hidden,
-        backdrop: getComputedStyle(el).backdropFilter,
-      }));
-    return { A: readLayer('A'), B: readLayer('B') };
-  });
-  expect(tagsInfo.A.map((x) => x.text)).toEqual(['K05', 'P02']);
+  type TagInfo = {
+    actor: string | undefined;
+    text: string | null;
+    backdrop: string;
+    box: { left: number; right: number; top: number; bottom: number; width: number; height: number };
+  };
+  const readVisibleTags = () =>
+    page.evaluate(() => {
+      const readLayer = (v: 'A' | 'B') =>
+        [...document.querySelectorAll<HTMLElement>(`.tw-layer[data-variant="${v}"] .tw-actor-tag`)]
+          .filter((el) => !el.hidden)
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              actor: el.dataset.actor,
+              text: el.textContent,
+              backdrop: getComputedStyle(el).backdropFilter,
+              box: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+            };
+          });
+      return { A: readLayer('A'), B: readLayer('B') };
+    });
+  const expectNoTagOverlap = (tags: TagInfo[], label: string) => {
+    for (let i = 0; i < tags.length; i++) {
+      expect(tags[i].box.width, `${label}[${i}] width`).toBeGreaterThan(0);
+      expect(tags[i].box.height, `${label}[${i}] height`).toBeGreaterThan(0);
+      for (let j = i + 1; j < tags.length; j++) {
+        const a = tags[i].box;
+        const b = tags[j].box;
+        const overlaps = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        expect(overlaps, `${label}: "${tags[i].text}" overlaps "${tags[j].text}"`).toBe(false);
+      }
+    }
+  };
+
+  const tagsInfo = await readVisibleTags();
+  expect(tagsInfo.A).toHaveLength(1);
+  expect(tagsInfo.A[0].text).toBe('K05 · P02');
   expect(tagsInfo.B.map((x) => x.text)).toEqual(['K05', 'P02', 'S02 · только B']);
   for (const t of [...tagsInfo.A, ...tagsInfo.B]) {
-    expect(t.hidden).toBe(false);
     expect(t.backdrop).toBe('none');
   }
+  expectNoTagOverlap(tagsInfo.A, 't=0 A');
+  expectNoTagOverlap(tagsInfo.B, 't=0 B');
 
   // Cycle time diff & comparability verdict in HUD
   const diffText = await page.locator('#tw-shift-diff').textContent();
@@ -209,6 +237,14 @@ test('2-3. twin-v3 dual real-run comparison: t=0 visual diffs, full seek parity 
       [fn, args] as const,
     );
   await api('setPlaying', false);
+
+  // When K05 (PK01) and P02 (near CART_PARK) separate on copy A, the merged tag splits again without overlap
+  await api('seek', 180);
+  await expect(page.locator('.tw-layer[data-variant="A"] .tw-actor-tag[data-actor="P02"]')).toBeVisible();
+  const tagsSep = await readVisibleTags();
+  expect(tagsSep.A.map((x) => x.text)).toEqual(['K05', 'P02']);
+  expectNoTagOverlap(tagsSep.A, 't=180 A');
+  expectNoTagOverlap(tagsSep.B, 't=180 B');
 
   const sweepSeconds = [0, 120, 180, 274, 405, 450, 540, 120, 405];
   const sweepShots = await page.evaluate(
