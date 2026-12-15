@@ -127,18 +127,20 @@
             <ul id="kpi-cmp-diff-list"></ul>
           </div>
 
-          <table id="kpi-cmp-table" class="kpi-table kpi-cmp-table" aria-label="Сравнение KPI прогонов A и B">
-            <thead>
-              <tr>
-                <th>KPI</th>
-                <th class="n" id="kpi-cmp-col-a">A</th>
-                <th class="n" id="kpi-cmp-col-b">B</th>
-                <th class="n">Δ (B−A)</th>
-                <th class="n">Δ %</th>
-              </tr>
-            </thead>
-            <tbody id="kpi-cmp-body"></tbody>
-          </table>
+          <div class="kpi-table-wrap">
+            <table id="kpi-cmp-table" class="kpi-table kpi-cmp-table" aria-label="Сравнение KPI прогонов A и B">
+              <thead>
+                <tr>
+                  <th>KPI</th>
+                  <th class="n" id="kpi-cmp-col-a">A</th>
+                  <th class="n" id="kpi-cmp-col-b">B</th>
+                  <th class="n">Δ (B−A)</th>
+                  <th class="n">Δ %</th>
+                </tr>
+              </thead>
+              <tbody id="kpi-cmp-body"></tbody>
+            </table>
+          </div>
         </section>
 
         <p id="kpi-single-label" class="kpi-single-label" hidden>Детализация базового прогона A</p>
@@ -175,10 +177,12 @@
           <details id="kpi-materials-wrap" class="kpi-detail" hidden>
             <summary id="kpi-materials-summary">Наблюдения по пулам тары и упаковки (<code>observed.materials</code>)</summary>
             <p class="kpi-note">Справочно из <code>status.metrics.at_horizon.observed.materials</code>: время, когда в пуле не было свободной несвязанной пустой тары.</p>
-            <table class="kpi-table">
-              <thead><tr><th>Пул</th><th class="n">Время без свободной тары</th></tr></thead>
-              <tbody id="kpi-materials-body"></tbody>
-            </table>
+            <div class="kpi-table-wrap">
+              <table class="kpi-table">
+                <thead><tr><th>Пул</th><th class="n">Время без свободной тары</th></tr></thead>
+                <tbody id="kpi-materials-body"></tbody>
+              </table>
+            </div>
           </details>
         </section>
 
@@ -210,18 +214,20 @@
 
           <details class="kpi-detail">
             <summary id="kpi-intervals-summary">Таблица по интервалам</summary>
-            <table class="kpi-table">
-              <thead id="kpi-intervals-head">
-                <tr>
-                  <th>Интервал</th>
-                  <th class="n">Поступило</th>
-                  <th class="n">Отгружено</th>
-                  <th class="n">Темп отгр., зак./ч</th>
-                  <th class="n">Цикл ср., мин</th>
-                </tr>
-              </thead>
-              <tbody id="kpi-intervals"></tbody>
-            </table>
+            <div class="kpi-table-wrap">
+              <table class="kpi-table">
+                <thead id="kpi-intervals-head">
+                  <tr>
+                    <th>Интервал</th>
+                    <th class="n">Поступило</th>
+                    <th class="n">Отгружено</th>
+                    <th class="n">Темп отгр., зак./ч</th>
+                    <th class="n">Цикл ср., мин</th>
+                  </tr>
+                </thead>
+                <tbody id="kpi-intervals"></tbody>
+              </table>
+            </div>
           </details>
         </section>
 
@@ -230,18 +236,20 @@
             <h2 id="kpi-roles-heading">Загрузка по ролям</h2>
             <span class="kpi-muted">Штат из <code>recordFromRun</code> и эффективная роль из <code>status.metrics</code></span>
           </div>
-          <table class="kpi-table" aria-label="Загрузка по ролям">
-            <thead>
-              <tr>
-                <th>Роль</th>
-                <th class="n">Штат</th>
-                <th class="n">Отработано</th>
-                <th class="n">Загрузка (штат, из событий)</th>
-                <th class="n">По данным расчёта, эффективная роль</th>
-              </tr>
-            </thead>
-            <tbody id="kpi-roles"></tbody>
-          </table>
+          <div class="kpi-table-wrap">
+            <table class="kpi-table" aria-label="Загрузка по ролям">
+              <thead>
+                <tr>
+                  <th>Роль</th>
+                  <th class="n">Штат</th>
+                  <th class="n">Отработано</th>
+                  <th class="n">Загрузка (штат, из событий)</th>
+                  <th class="n">По данным расчёта, эффективная роль</th>
+                </tr>
+              </thead>
+              <tbody id="kpi-roles"></tbody>
+            </table>
+          </div>
         </section>
 
         <section class="kpi-grid-2">
@@ -250,27 +258,31 @@
               <h2 id="kpi-ports-heading">Занятость ворот (портов)</h2>
             </div>
             <p id="kpi-ports-note" class="kpi-note"></p>
-            <table class="kpi-table" aria-label="Занятость ворот">
-              <thead>
-                <tr>
-                  <th>Ворота</th>
-                  <th>Поток</th>
-                  <th class="n">Обслуживание</th>
-                  <th class="n">Резервирование</th>
-                  <th class="n">Зад. / Ед.</th>
-                </tr>
-              </thead>
-              <tbody id="kpi-ports"></tbody>
-            </table>
+            <div class="kpi-table-wrap">
+              <table class="kpi-table" aria-label="Занятость ворот">
+                <thead>
+                  <tr>
+                    <th>Ворота</th>
+                    <th>Поток</th>
+                    <th class="n">Обслуживание</th>
+                    <th class="n">Резервирование</th>
+                    <th class="n">Зад. / Ед.</th>
+                  </tr>
+                </thead>
+                <tbody id="kpi-ports"></tbody>
+              </table>
+            </div>
           </div>
 
           <div class="kpi-section" aria-labelledby="kpi-belt-heading">
             <div class="kpi-section-head">
               <h2 id="kpi-belt-heading">Нагрузка конвейера (ленты)</h2>
             </div>
-            <table class="kpi-table" aria-label="Нагрузка ленты">
-              <tbody id="kpi-belt"></tbody>
-            </table>
+            <div class="kpi-table-wrap">
+              <table class="kpi-table" aria-label="Нагрузка ленты">
+                <tbody id="kpi-belt"></tbody>
+              </table>
+            </div>
             <ul id="kpi-belt-notes" class="kpi-notes-list"></ul>
           </div>
         </section>

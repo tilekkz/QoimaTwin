@@ -551,7 +551,7 @@ function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
         .join('');
       const epTable =
         g.episodes.length > 0
-          ? `<table class="kpi-table">
+          ? `<div class="kpi-table-wrap"><table class="kpi-table">
               <thead><tr><th>Интервал (от старта)</th><th>Алерт</th><th class="n">Измерено</th><th>Порог</th></tr></thead>
               <tbody>${g.episodes
                 .map(
@@ -563,7 +563,7 @@ function render(r: RunKpiReport, cmp: CompareRunsReport | null): void {
                   </tr>`,
                 )
                 .join('')}</tbody>
-            </table>`
+            </table></div>`
           : '';
       const headSummary = !groupEvaluable
         ? `— (${groupUnavailableReason})`

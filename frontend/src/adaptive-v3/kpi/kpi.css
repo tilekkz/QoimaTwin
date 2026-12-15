@@ -1,4 +1,8 @@
 /* KPI смены и алерты: controls and user thresholds on the left, KPIs, alerts and interval chart on the right. */
+body {
+  margin: 0;
+}
+
 .kpi {
   --series-a: #0B8C80;
   --series-b: #7B5CC4;
@@ -9,7 +13,7 @@
   --ok-bg: rgba(14, 128, 118, .11);
   --ok-ink: #0B6B62;
   display: grid;
-  grid-template-columns: 330px 1fr;
+  grid-template-columns: 330px minmax(0, 1fr);
   gap: 14px;
   min-height: calc(100vh - 70px);
   padding: 14px;
@@ -20,6 +24,7 @@
 
 .kpi-side,
 .kpi-main {
+  min-width: 0;
   border-radius: 18px;
   padding: 18px;
   background: rgba(250, 252, 251, .86);
@@ -80,9 +85,13 @@
 
 .kpi-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: end;
+}
+
+.kpi-row > * {
+  min-width: 0;
 }
 
 .kpi-submit-wrap {
@@ -148,6 +157,7 @@
 
 .kpi-status {
   white-space: pre-line;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 7px 10px;
   border-radius: 9px;
@@ -194,8 +204,12 @@
 
 .kpi-th-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+}
+
+.kpi-th-grid label {
+  min-width: 0;
 }
 
 .kpi-th-tag {
@@ -248,6 +262,7 @@
 
 .kpi-head-links {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
 }
 
@@ -255,6 +270,8 @@
   margin: 0;
   color: var(--muted, #63726E);
   font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kpi-cards {
@@ -268,6 +285,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 12px 14px;
   border-radius: 13px;
   background: #fff;
@@ -323,6 +342,8 @@
 .kpi-pill {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 9px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -348,6 +369,8 @@
 }
 
 .kpi-alert-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--hair, rgba(28, 42, 40, .1));
   border-radius: 13px;
   padding: 12px 14px;
@@ -388,6 +411,8 @@
 
 .kpi-check {
   font-size: 11.5px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 3px 8px;
   border-radius: 8px;
   background: rgba(28, 42, 40, .05);
@@ -411,6 +436,11 @@
 }
 
 /* Tables */
+.kpi-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .kpi-table {
   width: 100%;
   border-collapse: collapse;
@@ -587,9 +617,13 @@
 
 .kpi-grid-2 {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 16px;
   margin-top: 18px;
+}
+
+.kpi-grid-2 > * {
+  min-width: 0;
 }
 
 .kpi-grid-2 .kpi-section {
@@ -601,6 +635,7 @@
   padding-left: 16px;
   font-size: 12px;
   color: var(--muted, #63726E);
+  overflow-wrap: anywhere;
 }
 
 .kpi-notes-list li {
@@ -622,6 +657,7 @@
   border: 1px solid rgba(201, 138, 27, .38);
   color: var(--warn-ink);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .kpi-cmp-banner strong {
@@ -645,6 +681,7 @@
   background: #fff;
   border: 1px solid var(--hair, rgba(28, 42, 40, .1));
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .kpi-cmp-diff h3 {
