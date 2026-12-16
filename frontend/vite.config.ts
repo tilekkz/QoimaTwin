@@ -25,6 +25,7 @@ export default defineConfig(({ mode }) => {
           builderV3: fileURLToPath(new URL('./builder-v3.html', import.meta.url)),
           factV3: fileURLToPath(new URL('./fact-v3.html', import.meta.url)),
           kpiV3: fileURLToPath(new URL('./kpi-v3.html', import.meta.url)),
+          advisoryV3: fileURLToPath(new URL('./advisory-v3.html', import.meta.url)),
         },
       },
     },

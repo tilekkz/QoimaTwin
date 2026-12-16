@@ -19,6 +19,7 @@ export const SECTIONS=[
  {href:'builder-v3.html',label:'Конструктор',hint:'Свой склад: зоны, стеллажи, люди, товар'},
  {href:'fact-v3.html',label:'Прогноз и факт',hint:'Прогон расчёта против выгрузки смены из WMS'},
  {href:'kpi-v3.html',label:'KPI и алерты',hint:'Показатели прогона и пороги'},
+ {href:'advisory-v3.html',label:'Рекомендации',hint:'План перемещений без отправки команд на склад'},
 ] as const;
 
 const LOGO='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11.5" cy="11" r="5.6"/><path d="M15.6 15.2l3.6 3.6"/></svg>';
@@ -41,6 +42,19 @@ function mount(){
   <nav id="qs-menu" class="qs-menu glass" aria-label="Разделы" data-open="false" inert>${SECTIONS.map(s=>`<a href="${s.href}"${s.href===page?' aria-current="page"':''}><b>${s.label}</b><span>${s.hint}</span></a>`).join('')}${extras.length?`<div class="qs-menu-context">${extras.map(a=>`<a href="${esc(a.getAttribute('href')!)}"><b>${esc(a.textContent!.trim())}</b></a>`).join('')}</div>`:''}</nav>`;
  if(old)old.replaceWith(bar);else document.body.prepend(bar);
  mountSourceBadge(bar.querySelector('.qs-right')!);
+ const nav=bar.querySelector<HTMLElement>('.qs-tabs')!;
+ const revealActive=()=>{
+  const active=nav.querySelector<HTMLElement>('a[aria-current="page"]');
+  if(!active)return;
+  const nr=nav.getBoundingClientRect(),ar=active.getBoundingClientRect();
+  if(nr.width<=0||ar.width<=0)return;
+  const pad=4;
+  if(ar.right>nr.right-pad)nav.scrollLeft+=Math.ceil(ar.right-(nr.right-pad));
+  else if(ar.left<nr.left+pad)nav.scrollLeft-=Math.ceil((nr.left+pad)-ar.left);
+ };
+ revealActive();
+ if(typeof ResizeObserver!=='undefined')new ResizeObserver(revealActive).observe(nav);
+ document.fonts?.ready.then(revealActive);
  const more=bar.querySelector<HTMLButtonElement>('.qs-more')!,menu=bar.querySelector<HTMLElement>('#qs-menu')!;
  const setOpen=(open:boolean,restoreFocus=false)=>{if(!open&&restoreFocus&&menu.contains(document.activeElement))more.focus();menu.dataset.open=String(open);menu.toggleAttribute('inert',!open);more.setAttribute('aria-expanded',String(open));};
  more.addEventListener('click',()=>setOpen(menu.dataset.open!=='true'));

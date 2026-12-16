@@ -16,14 +16,14 @@ body.qs{background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font
 .qs :focus-visible{outline:2.5px solid var(--accent)!important;outline-offset:3px}
 
 /* ---------- bar: same 70px as the headers it replaces, so page layouts keep their maths ---------- */
-.qs header.qs-bar{box-sizing:border-box;width:100%;max-width:100%;position:relative;z-index:30;height:70px;min-height:70px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:0 16px;margin:0;background:transparent;border:0;box-shadow:none}
+.qs header.qs-bar{box-sizing:border-box;width:100%;max-width:100%;position:relative;z-index:30;height:70px;min-height:70px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:0 16px;margin:0;background:transparent;border:0;box-shadow:none}
 .qs-brand{justify-self:start;display:flex;align-items:center;gap:10px;height:48px;padding:0 16px 0 7px;border-radius:999px;color:var(--ink);text-decoration:none;font:650 16px var(--display);letter-spacing:-.01em;white-space:nowrap;transition:scale .3s var(--spring)}
 .qs-brand:hover{scale:1.03}
 .qs-logo{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:linear-gradient(140deg,var(--accent-2),var(--accent));color:#fff;box-shadow:0 4px 12px rgba(14,128,118,.35)}
 .qs-logo svg,.qs-more svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
-.qs-tabs{justify-self:center;display:flex;align-items:center;gap:2px;min-width:0;max-width:100%;box-sizing:border-box;overflow-x:auto;scrollbar-width:none;padding:4px;border-radius:999px;background:rgba(255,255,255,.5);border:1px solid var(--glass-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}
+.qs-tabs{justify-self:center;display:flex;align-items:center;gap:1px;min-width:0;max-width:100%;box-sizing:border-box;overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:rgba(255,255,255,.5);border:1px solid var(--glass-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}
 .qs-tabs::-webkit-scrollbar{display:none}
-.qs-tabs a{flex:0 0 auto;white-space:nowrap;padding:8px 11px;border-radius:999px;color:var(--muted);text-decoration:none;font:600 13.5px var(--ui);transition:background-color .25s,color .25s}
+.qs-tabs a{flex:0 0 auto;white-space:nowrap;padding:8px 8px;border-radius:999px;color:var(--muted);text-decoration:none;font:600 13.5px var(--ui);transition:background-color .25s,color .25s}
 .qs-tabs a:hover{color:var(--ink);background:rgba(255,255,255,.6)}
 .qs-tabs a[aria-current="page"]{background:#fff;color:var(--ink);box-shadow:0 1px 4px rgba(16,32,30,.14)}
 .qs-right{justify-self:end;display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}
@@ -69,10 +69,7 @@ body.qs{background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font
 
 /* Shared desktop navigation stays readable on the presentation screens. */
 @media (min-width:1024px){
- .qs-tabs a,.qs-extra{font-size:14px}
+ .qs-tabs a,.qs-extra{font-size:13.5px}
  .qs-extra{color:#0b6b63}
  .qs-menu span{color:#52645f}
-}
-@media (min-width:1024px) and (max-width:1199px){
- .qs-tabs a{padding-inline:10px}
 }
