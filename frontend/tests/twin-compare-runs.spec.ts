@@ -24,6 +24,7 @@ const backendB = JSON.parse(readFileSync(new URL('backend-kpis.json', dirB), 'ut
 const RUN_A = backendA.run_id;
 const RUN_B = backendB.run_id;
 const S = 1_000_000;
+const MAX_HORIZON_S = Math.max(backendA.observation_end_tick, backendB.observation_end_tick) / S;
 
 function expectedAt(fixture: BackendFixture, tick: number): Kpis {
   let k = fixture.change_points[0][1];
@@ -93,6 +94,62 @@ const READ_DUAL_SCREEN = () => {
     actors: snap.run_compare?.actors ?? null,
   };
 };
+
+type DualScreenShot = ReturnType<typeof READ_DUAL_SCREEN>;
+type DualCheckRow = {
+  label: string;
+  t: number;
+  screenA: Kpis | null;
+  backendA: Kpis;
+  screenB: Kpis | null;
+  backendB: Kpis;
+};
+
+function twinApi(page: Page) {
+  return (fn: string, ...args: unknown[]) =>
+    page.evaluate(
+      ([name, callArgs]) => (window as any).__QOIMA_TWIN_V3__[name as string](...(callArgs as unknown[])),
+      [fn, args] as const,
+    );
+}
+
+function recordDualCheck(rows: DualCheckRow[], label: string, shot: DualScreenShot): void {
+  const tick = Math.round(shot.t * S);
+  rows.push({
+    label,
+    t: shot.t,
+    screenA: shot.A,
+    backendA: expectedAt(backendA, tick),
+    screenB: shot.B,
+    backendB: expectedAt(backendB, tick),
+  });
+}
+
+function dualMismatches(rows: DualCheckRow[]): DualCheckRow[] {
+  return rows.filter(
+    (r) =>
+      JSON.stringify(r.screenA) !== JSON.stringify(r.backendA) ||
+      JSON.stringify(r.screenB) !== JSON.stringify(r.backendB),
+  );
+}
+
+async function switchViewMode(page: Page, target: 'side' | 'swipe'): Promise<void> {
+  await page.locator(`button[data-mode="${target}"]`).click();
+  if (target === 'swipe') {
+    await expect(page.locator('#tw-blade')).toBeVisible();
+  } else {
+    await expect(page.locator('#tw-blade')).toBeHidden();
+  }
+  await page.waitForFunction(
+    (m) => {
+      const snap = (window as any).__QOIMA_TWIN_V3__?.snapshot();
+      return snap?.mode === m && snap?.motion?.pending_mode_change === false;
+    },
+    target,
+    { timeout: 30_000 },
+  );
+  await page.waitForTimeout(300);
+}
 
 test('1. kpi-v3 compare mode exposes #kpi-3d-ab link while keeping #kpi-3d and #kpi-3d-b intact', async ({
   page,
@@ -383,4 +440,123 @@ test('5a. 404 on runB keeps run A running real data while B stays empty with err
   expect(after.actors.B).toHaveLength(0);
 
   expect(errors).toEqual([]);
+});
+
+test.describe('P1-6 dual-run parity', () => {
+  test('dual «Расчёт» screen KPIs equal both backend snapshots: seek 10→80→20→80, 1×/60× playback, side↔swipe, cross-copy isolation', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+
+    await routeFixture(page, RUN_A, dirA);
+    await routeFixture(page, RUN_B, dirB);
+
+    await page.goto(`${baseURL}/twin-v3.html?run=${RUN_A}&runB=${RUN_B}&mode=side&t=0`);
+    await expect(page.locator('#tw-shift')).toHaveAttribute('data-state', 'ready', { timeout: 120_000 });
+    await expect(page.locator('#tw-shift-title')).toContainText('Расчёт');
+    await page.waitForFunction(() => (window as any).__QOIMA_TWIN_V3__?.snapshot().phase === 'ready', null, {
+      timeout: 120_000,
+    });
+
+    const api = twinApi(page);
+    const rows: DualCheckRow[] = [];
+    await api('setPlaying', false);
+
+    // (a) Seek sequence from TZ P1-6: 10→80→20→80 s, checking BOTH copies against their backend-kpis.json.
+    for (const at of [10, 80, 20, 80]) {
+      await api('seek', at);
+      const shot = await page.evaluate(READ_DUAL_SCREEN);
+      expect(shot.t, `seek ${at}s landed at requested time`).toBe(at);
+      recordDualCheck(rows, `seek ${at}s`, shot);
+    }
+
+    // (d) Cross-copy isolation while paused at timestamps where A and B diverge.
+    await api('seek', 180);
+    const at180 = await page.evaluate(READ_DUAL_SCREEN);
+    recordDualCheck(rows, 'diverge 180s (side)', at180);
+    expect(at180.A).not.toEqual(at180.B);
+    expect(at180.A!.picked).toBe(1);
+    expect(at180.B!.picked).toBe(2);
+
+    await api('seek', 405);
+    const at405 = await page.evaluate(READ_DUAL_SCREEN);
+    recordDualCheck(rows, 'diverge 405s (side)', at405);
+    expect(at405.A).not.toEqual(at405.B);
+    expect(at405.A!.workers_busy).toBe(0);
+    expect(at405.B!.workers_busy).toBe(2);
+    expect(at405.A!.on_belt).toBe(2);
+    expect(at405.B!.on_belt).toBe(1);
+
+    // (c) Part 1: switch side ↔ swipe while paused (at divergent t = 405 s) and re-check both copies.
+    for (const mode of ['swipe', 'side'] as const) {
+      await switchViewMode(page, mode);
+      const shot = await page.evaluate(READ_DUAL_SCREEN);
+      expect(shot.t, `paused mode ${mode} kept clock at 405s`).toBe(405);
+      expect(shot.A, `paused mode ${mode}: A and B stay distinct`).not.toEqual(shot.B);
+      expect(shot.A!.workers_busy).toBe(0);
+      expect(shot.B!.workers_busy).toBe(2);
+      recordDualCheck(rows, `paused 405s mode ${mode}`, shot);
+    }
+
+    // (b) Playback at 1× from 80 s, 60× from 20 s, and 60× from 500 s.
+    // Reuse run-parity.spec.ts's CI software-WebGL tolerance: wait for wall time and clock movement,
+    // pause, then compare both copies at the exact paused tick within max horizon.
+    let pausedAfterPlay = 0;
+    for (const [speed, from, ms] of [
+      [1, 80, 2500],
+      [60, 20, 4000],
+      [60, 500, 3000],
+    ] as const) {
+      await api('seek', from);
+      await api('setSpeed', speed);
+      await api('setPlaying', true);
+      await page.waitForTimeout(ms);
+      await page.waitForFunction(
+        (f) => (window as any).__QOIMA_TWIN_V3__.snapshot().t > f,
+        from,
+        { timeout: 60_000 },
+      );
+      await api('setPlaying', false);
+      const shot = await page.evaluate(READ_DUAL_SCREEN);
+      expect(shot.t, `${speed}× playback from ${from}s advanced`).toBeGreaterThan(from);
+      expect(shot.t, `${speed}× playback from ${from}s stayed within max horizon`).toBeLessThanOrEqual(
+        MAX_HORIZON_S,
+      );
+      recordDualCheck(rows, `play ${speed}× from ${from}s`, shot);
+      pausedAfterPlay = shot.t;
+    }
+
+    // (c) Part 2: switch side ↔ swipe after playback and re-check both copies at the paused tick.
+    for (const mode of ['swipe', 'side'] as const) {
+      await switchViewMode(page, mode);
+      const shot = await page.evaluate(READ_DUAL_SCREEN);
+      expect(shot.t, `post-play mode ${mode} kept paused clock`).toBe(pausedAfterPlay);
+      expect(shot.t, `post-play mode ${mode} stayed within max horizon`).toBeLessThanOrEqual(MAX_HORIZON_S);
+      recordDualCheck(rows, `post-play mode ${mode}`, shot);
+    }
+
+    // (d) Re-verify cross-copy isolation after playback and view switches.
+    for (const [at, checkLabel] of [
+      [180, 'post-play diverge 180s'],
+      [405, 'post-play diverge 405s'],
+    ] as const) {
+      await api('seek', at);
+      const shot = await page.evaluate(READ_DUAL_SCREEN);
+      recordDualCheck(rows, checkLabel, shot);
+      const tick = Math.round(shot.t * S);
+      expect(shot.A, `${checkLabel}: A must not equal B`).not.toEqual(shot.B);
+      expect(shot.A, `${checkLabel}: A must not show B backend KPIs`).not.toEqual(expectedAt(backendB, tick));
+      expect(shot.B, `${checkLabel}: B must not show A backend KPIs`).not.toEqual(expectedAt(backendA, tick));
+    }
+
+    expect(rows.length).toBeGreaterThanOrEqual(15);
+    expect(
+      rows.filter((r) => !r.screenA || !r.screenB),
+      'both copies KPI text readable on screen',
+    ).toEqual([]);
+    expect(dualMismatches(rows), 'zero KPI mismatches across both copies').toEqual([]);
+    expect(errors, 'zero pageerror').toEqual([]);
+  });
 });
