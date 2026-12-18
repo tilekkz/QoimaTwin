@@ -142,7 +142,11 @@ class _FakePgConnection:
             return _FakePgCursor(self._conn.execute("SELECT 1 WHERE 0"))
         if normalized in {"ROLLBACK TO SAVEPOINT sp_upd", "ROLLBACK TO SAVEPOINT sp_del"}:
             return _FakePgCursor(self._conn.execute("SELECT 1 WHERE 0"))
-        stmt = normalized.replace("%s", "?").replace("CAST(? AS jsonb)", "?")
+        stmt = (
+            normalized.replace("%s", "?")
+            .replace("CAST(? AS jsonb)", "?")
+            .replace(" FOR UPDATE SKIP LOCKED", "")
+        )
         bound = tuple(int(v) if isinstance(v, bool) else v for v in params)
         try:
             return _FakePgCursor(self._conn.execute(stmt, bound))

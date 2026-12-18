@@ -6,7 +6,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -420,16 +420,42 @@ class PostgresLedgerDatabase:
             for r in rows
         ]
 
-    def drain_outbox(
-        self, tenant_id: str, publisher: Callable[[dict[str, Any]], None], *, limit: int = 50
-    ) -> dict[str, Any]:
+    def _claim_outbox_batch(
+        self, tenant_id: str, *, limit: int, claim_timeout_s: float
+    ) -> tuple[str, list[dict[str, Any]]]:
+        now = datetime.now(UTC)
+        cutoff_iso = (now - timedelta(seconds=max(0.0, claim_timeout_s))).isoformat()
+        claim_token = uuid.uuid4().hex
         with self._lock, self._connect() as conn:
             self._require_tenant(conn, tenant_id)
+            conn.execute(
+                "UPDATE outbox_events SET status = 'pending', claimed_at = NULL, "
+                "claim_token = NULL "
+                "WHERE tenant_id = %s AND status = 'in_flight' AND claimed_at <= %s",
+                (tenant_id, cutoff_iso),
+            )
             rows = conn.execute(
-                "SELECT event_id, tenant_id, event_type, payload_json FROM outbox_events "
-                "WHERE tenant_id = %s AND status = 'pending' ORDER BY created_at ASC LIMIT %s",
-                (tenant_id, max(1, limit)),
+                "UPDATE outbox_events SET status = 'in_flight', claimed_at = %s, claim_token = %s "
+                "WHERE event_id IN ("
+                "SELECT event_id FROM outbox_events WHERE tenant_id = %s AND status = 'pending' "
+                "ORDER BY created_at ASC, event_id ASC LIMIT %s FOR UPDATE SKIP LOCKED"
+                ") AND status = 'pending' "
+                "RETURNING event_id, tenant_id, event_type, payload_json",
+                (now.isoformat(), claim_token, tenant_id, max(1, limit)),
             ).fetchall()
+        return claim_token, rows
+
+    def drain_outbox(
+        self,
+        tenant_id: str,
+        publisher: Callable[[dict[str, Any]], None],
+        *,
+        limit: int = 50,
+        claim_timeout_s: float = 60.0,
+    ) -> dict[str, Any]:
+        claim_token, rows = self._claim_outbox_batch(
+            tenant_id, limit=limit, claim_timeout_s=claim_timeout_s
+        )
         delivered, failed = 0, 0
         for r in rows:
             event = {
@@ -442,21 +468,29 @@ class PostgresLedgerDatabase:
                 publisher(event)
             except Exception as exc:
                 failed += 1
-                with self._lock, self._connect() as conn:
-                    conn.execute(
-                        "UPDATE outbox_events SET attempts = attempts + 1, last_error = %s "
-                        "WHERE event_id = %s",
-                        (str(exc)[:240], r["event_id"]),
-                    )
+                self._release_outbox_row(str(r["event_id"]), claim_token, error=str(exc)[:240])
             else:
                 delivered += 1
-                with self._lock, self._connect() as conn:
-                    conn.execute(
-                        "UPDATE outbox_events SET status = 'delivered', attempts = attempts + 1, "
-                        "delivered_at = %s WHERE event_id = %s",
-                        (_now_iso(), r["event_id"]),
-                    )
+                self._complete_outbox_row(str(r["event_id"]), claim_token)
         return {"tenant_id": tenant_id, "delivered": delivered, "failed": failed}
+
+    def _complete_outbox_row(self, event_id: str, claim_token: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE outbox_events SET status = 'delivered', attempts = attempts + 1, "
+                "delivered_at = %s, claimed_at = NULL, claim_token = NULL "
+                "WHERE event_id = %s AND claim_token = %s",
+                (_now_iso(), event_id, claim_token),
+            )
+
+    def _release_outbox_row(self, event_id: str, claim_token: str, *, error: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE outbox_events SET status = 'pending', attempts = attempts + 1, "
+                "last_error = %s, claimed_at = NULL, claim_token = NULL "
+                "WHERE event_id = %s AND claim_token = %s",
+                (error, event_id, claim_token),
+            )
 
     def verify_immutability_triggers(self) -> bool:
         conn = psycopg.connect(self.dsn, row_factory=dict_row)
