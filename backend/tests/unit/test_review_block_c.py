@@ -131,3 +131,15 @@ def test_fix15_missing_frontend_fixtures_partial_and_strict_error(
     )
     strict_out = json.loads(capsys.readouterr().out)
     assert strict_out["status"] == "failed"
+
+
+def test_fix16_auth_from_env_rejects_missing_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.auth import ROLE_OPERATOR, AuthConfig
+
+    monkeypatch.delenv("QOIMA_AUTH_SECRET", raising=False)
+    monkeypatch.setenv(
+        "QOIMA_AUTH_USERS_JSON",
+        json.dumps([{"username": "op1", "role": ROLE_OPERATOR, "password": "op-password"}]),
+    )
+    with pytest.raises(ValueError, match="secret"):
+        AuthConfig.from_env()

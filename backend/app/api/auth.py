@@ -121,7 +121,7 @@ class AuthConfig:
 
     @classmethod
     def from_env(cls) -> AuthConfig:
-        secret = os.environ.get("QOIMA_AUTH_SECRET", "").strip() or secrets.token_hex(32)
+        secret = os.environ.get("QOIMA_AUTH_SECRET", "").strip()
         users: dict[str, UserCredential] = {}
         users_raw = os.environ.get("QOIMA_AUTH_USERS_JSON", "").strip()
         if users_raw:
