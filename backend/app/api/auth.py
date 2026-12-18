@@ -245,6 +245,8 @@ def attach_auth(app: FastAPI, auth: AuthConfig | None) -> None:
         request.state.user = user
         if request.method not in {"GET", "HEAD", "OPTIONS"} and user.role == ROLE_VIEWER:
             return _auth_error(403, "forbidden", "Viewer role is read-only")
-        if path.startswith("/api/v3/admin") and user.role != ROLE_ADMIN:
+        if (
+            path.startswith("/api/v3/admin") or path == "/api/v3/control/emergency-stop/reset"
+        ) and user.role != ROLE_ADMIN:
             return _auth_error(403, "forbidden", "Administrator role required")
         return await call_next(request)
