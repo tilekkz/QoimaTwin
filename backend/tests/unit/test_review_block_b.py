@@ -352,3 +352,15 @@ def test_fix9_mqtt_bus_history_bounded_by_deque() -> None:
     hist = bus.history()
     assert len(hist) == 5
     assert [p["seq"] for _, p in hist] == [7, 8, 9, 10, 11]
+
+
+def test_fix10_container_configs_enforce_single_worker() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    dockerfile = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    compose_ai = (repo_root / "docker-compose.ai.yml").read_text(encoding="utf-8")
+
+    assert '"--workers", "1"' in dockerfile
+    assert '"--workers", "2"' not in dockerfile
+    assert '"--workers", "1"' in compose
+    assert '"--workers", "1"' in compose_ai

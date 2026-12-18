@@ -64,6 +64,8 @@ docker compose up -d
 docker compose -f docker-compose.ai.yml --profile gpu up -d
 ```
 
+> **Single-worker requirement (`--workers 1`):** `ControlCommandStore._lock`, `LiveShiftHub`, `Vda5050FleetAdapter`, `EmulatedAmrRobot`, and `SlidingWindowRateLimiter` currently keep runtime state in-process. Container images and compose stacks enforce `--workers 1`. Target multi-worker architecture: **Redis** for shared E-STOP state, SSE Pub/Sub fan-out, and distributed rate limiting.
+
 ### Key Environment Variables
 
 | Variable | Default | Purpose |

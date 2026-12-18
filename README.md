@@ -71,6 +71,8 @@ uv run python -m app.api --host 127.0.0.1 --port 8000 --store-root ./artifacts/a
 docker compose up -d
 ```
 
+> Контейнеры зафиксированы на `--workers 1`, так как `LiveShiftHub`, `Vda5050FleetAdapter`, эмуляторы роботов, rate limiter и лок E-STOP хранят runtime-состояние в памяти процесса. Целевой этап масштабирования на несколько воркеров — вынос E-STOP, SSE Pub/Sub и rate limiting в **Redis**.
+
 ### Docker: Self-Hosted AI на сервере с NVIDIA GPU
 
 ```bash

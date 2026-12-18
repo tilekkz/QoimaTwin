@@ -24,6 +24,7 @@ services:
         condition: service_healthy
     ports:
       - "8000:8000"
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     environment:
       QOIMA_STORE_ROOT: /var/lib/qoima
       QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
