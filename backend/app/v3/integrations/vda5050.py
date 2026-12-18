@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -16,6 +16,12 @@ from pydantic.alias_generators import to_camel
 from app.contracts.base import NonEmptyStr
 from app.errors import AppError, InvalidInputError
 from app.v3.control_commands import ControlCommandStore
+from app.v3.integrations.mqtt_bus import (
+    InMemoryMqttBus,
+    MqttBus,
+    PahoMqttBus,
+    open_mqtt_bus_from_env,
+)
 from app.v3.live_stream import LiveShiftHub
 
 logger = logging.getLogger(__name__)
@@ -159,36 +165,12 @@ class Vda5050State(Vda5050Model):
     errors: Annotated[tuple[str, ...], BeforeValidator(_as_tuple)] = ()
 
 
-class InMemoryMqttBus:
-    """Thread-safe in-process MQTT topic bus with bounded deque history."""
-
-    def __init__(self, *, max_history: int = 1000) -> None:
-        self._lock = threading.Lock()
-        self._subs: dict[str, list[Callable[[str, dict[str, Any]], None]]] = defaultdict(list)
-        self._history: deque[tuple[str, dict[str, Any]]] = deque(maxlen=max(1, max_history))
-
-    def subscribe(self, topic: str, handler: Callable[[str, dict[str, Any]], None]) -> None:
-        with self._lock:
-            self._subs[topic].append(handler)
-
-    def publish(self, topic: str, payload: dict[str, Any]) -> None:
-        with self._lock:
-            self._history.append((topic, dict(payload)))
-            handlers = list(self._subs.get(topic, ()))
-        for handler in handlers:
-            handler(topic, dict(payload))
-
-    def history(self, topic_prefix: str = "") -> list[tuple[str, dict[str, Any]]]:
-        with self._lock:
-            return [(t, p) for t, p in self._history if t.startswith(topic_prefix)]
-
-
 class Vda5050FleetAdapter:
     """Coordinates N-6 ControlCommands and E-STOP with VDA 5050 robots."""
 
     def __init__(
         self,
-        bus: InMemoryMqttBus,
+        bus: MqttBus,
         *,
         control_store: ControlCommandStore | None = None,
         live_hub: LiveShiftHub | None = None,
@@ -332,7 +314,7 @@ class Vda5050FleetAdapter:
         with self._lock:
             self._order_to_command[order.order_id] = command_id
         order_payload = order.model_dump(mode="json", by_alias=True)
-        self.bus.publish(vda_topic(manufacturer, serial_number, "order"), order_payload)
+        self.bus.publish(vda_topic(manufacturer, serial_number, "order"), order_payload, qos=1)
         return {"command": dispatched, "vda5050_order": order_payload}
 
     def _build_estop_instant_action(
@@ -372,6 +354,7 @@ class Vda5050FleetAdapter:
                 self.bus.publish(
                     vda_topic(mfr, serial, "instantActions"),
                     instant.model_dump(mode="json", by_alias=True),
+                    qos=1,
                 )
             except Exception:
                 logger.exception("Failed to publish VDA 5050 stop to %s", robot_key)
@@ -403,6 +386,8 @@ __all__ = [
     "EStopState",
     "FleetAdapterError",
     "InMemoryMqttBus",
+    "MqttBus",
+    "PahoMqttBus",
     "Vda5050Action",
     "Vda5050ActionParameter",
     "Vda5050AgvPosition",
@@ -414,5 +399,6 @@ __all__ = [
     "Vda5050Order",
     "Vda5050SafetyState",
     "Vda5050State",
+    "open_mqtt_bus_from_env",
     "vda_topic",
 ]

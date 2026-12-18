@@ -16,7 +16,8 @@ from app.errors import InvalidInputError
 from app.storage.canonical_json import parse_json
 from app.v3.control_commands import ControlCommandStore
 from app.v3.integrations.amr_emulator import EmulatedAmrRobot
-from app.v3.integrations.vda5050 import InMemoryMqttBus, Vda5050FleetAdapter
+from app.v3.integrations.mqtt_bus import MqttBus, open_mqtt_bus_from_env
+from app.v3.integrations.vda5050 import Vda5050FleetAdapter
 from app.v3.integrations.wms_webhooks import (
     WmsWebhookIngestor,
     WmsWebhookPayload,
@@ -28,6 +29,7 @@ class RobotRegisterRequest(FrozenModel):
     manufacturer: NonEmptyStr = "QoimaRobotics"
     serial_number: NonEmptyStr
     initial_node: NonEmptyStr = "HOME"
+    emulate: bool = True
 
 
 class FleetDispatchRequest(FrozenModel):
@@ -48,7 +50,7 @@ class FleetEmergencyStopRequest(FrozenModel):
 @dataclass
 class IntegrationContext:
     wms_ingestor: WmsWebhookIngestor
-    mqtt_bus: InMemoryMqttBus
+    mqtt_bus: MqttBus
     fleet_adapter: Vda5050FleetAdapter
     emulators: dict[str, EmulatedAmrRobot]
 
@@ -88,13 +90,18 @@ def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.get("/fleet/robots")
     def list_fleet_robots() -> dict[str, Any]:
         robots = ctx.fleet_adapter.list_robots()
-        return {"robots": robots, "total": len(robots)}
+        return {
+            "robots": robots,
+            "total": len(robots),
+            "transport": ctx.mqtt_bus.transport_name,
+            "mqtt_connected": ctx.mqtt_bus.is_connected,
+        }
 
     @router.post("/fleet/robots", status_code=201)
     def register_fleet_robot(body: RobotRegisterRequest) -> dict[str, Any]:
         key = f"{body.manufacturer}/{body.serial_number}"
         reg = ctx.fleet_adapter.register_robot(body.manufacturer, body.serial_number)
-        if key not in ctx.emulators:
+        if body.emulate and key not in ctx.emulators:
             ctx.emulators[key] = EmulatedAmrRobot(
                 ctx.mqtt_bus,
                 body.manufacturer,
@@ -150,6 +157,7 @@ def attach_integration_routes(
     live_hub: LiveShiftHub | None = None,
     control_store: ControlCommandStore | None = None,
     wms_secret: str | None = None,
+    mqtt_bus: MqttBus | None = None,
 ) -> IntegrationContext:
     """Mount `/api/v3/integrations/*` WMS webhook and VDA 5050 AMR fleet routes."""
     secret = (
@@ -157,7 +165,7 @@ def attach_integration_routes(
         if wms_secret is not None
         else os.environ.get("QOIMA_WMS_WEBHOOK_SECRET", "").strip()
     )
-    bus = InMemoryMqttBus()
+    bus = mqtt_bus if mqtt_bus is not None else open_mqtt_bus_from_env()
     ctx = IntegrationContext(
         wms_ingestor=WmsWebhookIngestor(
             store_root / "wms_events.jsonl", live_hub=live_hub, secret=secret

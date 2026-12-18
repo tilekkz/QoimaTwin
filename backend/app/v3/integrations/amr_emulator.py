@@ -8,7 +8,7 @@ from typing import Any
 
 from app.v3.integrations.vda5050 import (
     EStopState,
-    InMemoryMqttBus,
+    MqttBus,
     Vda5050AgvPosition,
     Vda5050InstantAction,
     Vda5050Node,
@@ -24,7 +24,7 @@ class EmulatedAmrRobot:
 
     def __init__(
         self,
-        bus: InMemoryMqttBus,
+        bus: MqttBus,
         manufacturer: str,
         serial_number: str,
         *,

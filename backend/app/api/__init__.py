@@ -104,6 +104,9 @@ def create_app(
             yield
         finally:
             await app.state.jobs.finish()
+            integrations = getattr(app.state, "integrations", None)
+            if integrations is not None:
+                integrations.mqtt_bus.close()
             if owned is not None:
                 await owned.close()
 

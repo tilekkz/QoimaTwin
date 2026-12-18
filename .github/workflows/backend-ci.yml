@@ -77,3 +77,37 @@ jobs:
         env:
           QOIMA_TEST_DATABASE_URL: postgresql://qoima:qoima_ci_password@127.0.0.1:5432/qoimatwin
         run: uv run pytest -q -m pg
+
+  mqtt-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Start Mosquitto broker
+        working-directory: .
+        run: |
+          docker run -d --name mosquitto-ci -p 1883:1883 \
+            -v "${GITHUB_WORKSPACE}/deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+            eclipse-mosquitto:2
+          for i in $(seq 1 20); do
+            if nc -z 127.0.0.1 1883; then break; fi
+            sleep 0.5
+          done
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run VDA 5050 MQTT integration tests
+        env:
+          QOIMA_TEST_MQTT_BROKER_URL: mqtt://127.0.0.1:1883
+        run: uv run pytest -q -m mqtt
+      - name: Stop Mosquitto broker
+        if: always()
+        working-directory: .
+        run: docker rm -f mosquitto-ci || true

@@ -15,6 +15,14 @@ services:
       retries: 10
     restart: unless-stopped
 
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+
   backend:
     build:
       context: .
@@ -22,12 +30,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mosquitto:
+        condition: service_started
     ports:
       - "8000:8000"
     command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     environment:
       QOIMA_STORE_ROOT: /var/lib/qoima
       QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
+      QOIMA_MQTT_BROKER_URL: ${QOIMA_MQTT_BROKER_URL:-mqtt://mosquitto:1883}
       QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
       QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}"
       QOIMA_AUTH_USERS_JSON: "${QOIMA_AUTH_USERS_JSON:-}"
