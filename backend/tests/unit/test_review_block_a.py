@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.api.auth import (
     verify_token,
 )
 from app.v3.control_commands import attach_control_routes
+from app.v3.integrations.wms_webhooks import sign_wms_payload
 
 
 def test_fix1_control_estop_halts_emulated_robots(tmp_path: Path) -> None:
@@ -247,3 +249,94 @@ def test_fix4_explicit_disable_logs_warning_and_blocks_anonymous_admin_ops(
         "/api/v3/tenants/wh-1/emergency-stop/reset",
         json={"reason": "r"},
     ).status_code in {401, 403}
+
+
+def test_fix5_wms_empty_secret_rejected_unless_dev_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    payload = json.dumps(
+        {
+            "event_id": "wms-empty-1",
+            "session_id": "wms-test",
+            "event_type": "pick_completed",
+            "tick": 100,
+        }
+    ).encode("utf-8")
+
+    monkeypatch.delenv("QOIMA_WMS_ALLOW_UNSIGNED", raising=False)
+    app = create_app(store_root=tmp_path / "store1", wms_secret="", auth=None)
+    client = TestClient(app)
+    assert client.post("/api/v3/integrations/wms/events", content=payload).status_code == 401
+
+    monkeypatch.setenv("QOIMA_WMS_ALLOW_UNSIGNED", "1")
+    with caplog.at_level(logging.WARNING, logger="app.v3.integrations.wms_webhooks"):
+        resp = client.post("/api/v3/integrations/wms/events", content=payload)
+    assert resp.status_code == 200
+    assert any("QOIMA_WMS_ALLOW_UNSIGNED" in rec.getMessage() for rec in caplog.records)
+
+
+def test_fix5_wms_hmac_only_without_bearer_and_replay_protection(tmp_path: Path) -> None:
+    wms_secret = "wms-shared-production-secret-key"
+    auth_cfg = AuthConfig(
+        secret="auth-secret-for-wms-hmac-tests-32-bytes!",
+        users={"op1": UserCredential("op1", ROLE_OPERATOR, hash_password("op-pass"))},
+    )
+    client = TestClient(
+        create_app(store_root=tmp_path / "store", wms_secret=wms_secret, auth=auth_cfg)
+    )
+
+    raw = json.dumps(
+        {
+            "event_id": "wms-hmac-1",
+            "session_id": "wms-live",
+            "event_type": "stock_moved",
+            "tick": 500,
+        }
+    ).encode("utf-8")
+    now = int(time.time())
+
+    # Old timestamp (> 300s skew) -> 401.
+    stale_ts = now - 301
+    stale_hdrs = {
+        "X-WMS-Timestamp": str(stale_ts),
+        "X-WMS-Signature": sign_wms_payload(wms_secret, stale_ts, raw),
+    }
+    assert (
+        client.post("/api/v3/integrations/wms/events", content=raw, headers=stale_hdrs).status_code
+        == 401
+    )
+
+    # Bad signature -> 401.
+    bad_hdrs = {"X-WMS-Timestamp": str(now), "X-WMS-Signature": "sha256=badsignature"}
+    assert (
+        client.post("/api/v3/integrations/wms/events", content=raw, headers=bad_hdrs).status_code
+        == 401
+    )
+
+    # Valid HMAC WITHOUT Bearer token succeeds (200).
+    good_hdrs = {
+        "X-WMS-Timestamp": str(now),
+        "X-WMS-Signature": sign_wms_payload(wms_secret, now, raw),
+    }
+    ok = client.post("/api/v3/integrations/wms/events", content=raw, headers=good_hdrs)
+    assert ok.status_code == 200
+    assert ok.json()["idempotent_replay"] is False
+
+    # Replaying exact same (timestamp, signature) pair is rejected (401).
+    assert (
+        client.post("/api/v3/integrations/wms/events", content=raw, headers=good_hdrs).status_code
+        == 401
+    )
+
+    # Retrying same event_id with a fresh timestamp and signature succeeds idempotently.
+    retry_ts = now + 1
+    retry_hdrs = {
+        "X-WMS-Timestamp": str(retry_ts),
+        "X-WMS-Signature": sign_wms_payload(wms_secret, retry_ts, raw),
+    }
+    replay = client.post("/api/v3/integrations/wms/events", content=raw, headers=retry_hdrs)
+    assert replay.status_code == 200
+    assert replay.json()["idempotent_replay"] is True
+
+    # GET endpoint still requires Bearer token.
+    assert client.get("/api/v3/integrations/wms/events").status_code == 401

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
+import os
 import threading
 import time
 from datetime import UTC, datetime
@@ -16,6 +18,8 @@ from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError
 from app.storage.canonical_json import canonical_bytes, parse_json
 from app.v3.live_stream import LiveShiftHub
+
+logger = logging.getLogger(__name__)
 
 WmsEventType = Literal[
     "receipt_arrived",
@@ -61,10 +65,22 @@ def verify_wms_signature(
     *,
     max_skew_s: int = 300,
     now: int | None = None,
-) -> None:
+    allow_unsigned: bool | None = None,
+) -> tuple[int, str] | None:
     """Verify webhook HMAC-SHA256 signature and timestamp replay window."""
-    if not secret:
-        return
+    normalized_secret = secret.strip()
+    if normalized_secret == "":
+        dev_unsigned = (
+            allow_unsigned
+            if allow_unsigned is not None
+            else os.environ.get("QOIMA_WMS_ALLOW_UNSIGNED", "").lower() in {"1", "true", "yes"}
+        )
+        if dev_unsigned:
+            logger.warning(
+                "SECURITY WARNING: QOIMA_WMS_ALLOW_UNSIGNED=1 — accepting unsigned WMS webhook"
+            )
+            return None
+        raise WmsSignatureError("WMS webhook secret is not configured")
     if not timestamp_header or not signature_header:
         raise WmsSignatureError("Missing X-WMS-Timestamp or X-WMS-Signature header")
     try:
@@ -74,9 +90,11 @@ def verify_wms_signature(
     current = int(time.time()) if now is None else now
     if abs(current - ts) > max_skew_s:
         raise WmsSignatureError("WMS webhook timestamp outside allowed replay window")
-    expected = sign_wms_payload(secret, ts, raw_body)
-    if not hmac.compare_digest(signature_header.strip().lower(), expected.lower()):
+    expected = sign_wms_payload(normalized_secret, ts, raw_body)
+    normalized_sig = signature_header.strip().lower()
+    if not hmac.compare_digest(normalized_sig, expected.lower()):
         raise WmsSignatureError("WMS webhook HMAC-SHA256 signature mismatch")
+    return ts, normalized_sig
 
 
 class WmsWebhookIngestor:
@@ -94,8 +112,42 @@ class WmsWebhookIngestor:
         self.secret = secret
         self._lock = threading.Lock()
         self._seen: dict[str, dict[str, Any]] = {}
+        self._seen_signatures: dict[tuple[int, str], int] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._load_existing()
+
+    def verify_and_record_request(
+        self,
+        timestamp_header: str | None,
+        signature_header: str | None,
+        raw_body: bytes,
+        *,
+        max_skew_s: int = 300,
+        now: int | None = None,
+    ) -> None:
+        verified = verify_wms_signature(
+            self.secret,
+            timestamp_header,
+            signature_header,
+            raw_body,
+            max_skew_s=max_skew_s,
+            now=now,
+        )
+        if verified is None:
+            return
+        ts, sig = verified
+        current = int(time.time()) if now is None else now
+        with self._lock:
+            expired = [
+                k
+                for k, seen_ts in self._seen_signatures.items()
+                if abs(current - seen_ts) > max_skew_s
+            ]
+            for k in expired:
+                self._seen_signatures.pop(k, None)
+            if (ts, sig) in self._seen_signatures:
+                raise WmsSignatureError("WMS webhook signature replay detected")
+            self._seen_signatures[(ts, sig)] = ts
 
     def _load_existing(self) -> None:
         if not self.path.exists():

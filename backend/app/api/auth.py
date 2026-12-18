@@ -34,6 +34,7 @@ _MIN_SECRET_BYTES: Final[int] = 32
 PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
     {"/health", "/api/health", "/health/live", "/health/ready", "/metrics", "/api/v3/auth/login"}
 )
+HMAC_ONLY_PATHS: Final[frozenset[str]] = frozenset({"/api/v3/integrations/wms/events"})
 
 
 def _validate_secret(secret: str) -> None:
@@ -251,6 +252,8 @@ def _register_auth_middleware(
     ) -> Response:
         path = request.url.path
         if request.method == "OPTIONS" or path in PUBLIC_PATHS:
+            return await call_next(request)
+        if request.method == "POST" and path in HMAC_ONLY_PATHS:
             return await call_next(request)
         user, raw_token, err_msg = _resolve_request_user(request, auth, token_store)
         if user is None:

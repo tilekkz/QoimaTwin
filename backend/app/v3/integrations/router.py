@@ -19,7 +19,6 @@ from app.v3.integrations.vda5050 import InMemoryMqttBus, Vda5050FleetAdapter
 from app.v3.integrations.wms_webhooks import (
     WmsWebhookIngestor,
     WmsWebhookPayload,
-    verify_wms_signature,
 )
 from app.v3.live_stream import LiveShiftHub
 
@@ -64,8 +63,7 @@ def _register_wms_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.post("/wms/events")
     async def ingest_wms_event(request: Request) -> dict[str, Any]:
         raw_body = await request.body()
-        verify_wms_signature(
-            ctx.wms_ingestor.secret,
+        ctx.wms_ingestor.verify_and_record_request(
             request.headers.get("x-wms-timestamp"),
             request.headers.get("x-wms-signature"),
             raw_body,

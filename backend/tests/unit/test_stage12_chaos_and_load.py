@@ -134,7 +134,7 @@ def test_concurrent_wms_webhook_burst_and_ai_cache_stability(tmp_path: Path) -> 
                 "sku_id": "SKU-HOT-1",
             }
         ).encode("utf-8")
-        ts = int(time.time())
+        ts = int(time.time()) - idx
         headers = {
             "X-WMS-Timestamp": str(ts),
             "X-WMS-Signature": sign_wms_payload(secret, ts, body),

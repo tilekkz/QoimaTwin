@@ -45,7 +45,12 @@ def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
     assert first.json()["idempotent_replay"] is False
     assert first.json()["record"]["seq"] == 0
 
-    replay = client.post("/api/v3/integrations/wms/events", content=raw, headers=headers)
+    retry_ts = ts + 1
+    retry_headers = {
+        "X-WMS-Timestamp": str(retry_ts),
+        "X-WMS-Signature": sign_wms_payload(secret, retry_ts, raw),
+    }
+    replay = client.post("/api/v3/integrations/wms/events", content=raw, headers=retry_headers)
     assert replay.status_code == 200
     assert replay.json()["idempotent_replay"] is True
 
