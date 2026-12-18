@@ -6,6 +6,9 @@ import hashlib
 import os
 import re
 import tempfile
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
@@ -58,9 +61,35 @@ def _confinement_path(path: PurePath) -> PurePath:
 
 
 class ArtifactStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        hash_cache_size: int = 2048,
+        min_cache_age_ns: int = 1_000_000_000,
+    ) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self._cache_lock = threading.Lock()
+        self._hash_cache: OrderedDict[tuple[str, str], tuple[int, int]] = OrderedDict()
+        self._hash_cache_size = max(0, hash_cache_size)
+        self._min_cache_age_ns = max(0, min_cache_age_ns)
+        self.hash_cache_hits = 0
+        self.hash_cache_misses = 0
+
+    def cache_stats(self) -> dict[str, int]:
+        with self._cache_lock:
+            return {
+                "entries": len(self._hash_cache),
+                "hits": self.hash_cache_hits,
+                "misses": self.hash_cache_misses,
+            }
+
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._hash_cache.clear()
+            self.hash_cache_hits = 0
+            self.hash_cache_misses = 0
 
     def path(self, kind: str, identifier: str) -> Path:
         if kind not in KINDS:
@@ -85,11 +114,30 @@ class ArtifactStore:
             raise InvalidInputError("use read_reference for a semantic reference")
         path = self.path(kind, identifier)
         try:
+            stat = path.stat()
             payload = path.read_bytes()
         except FileNotFoundError as exc:
             raise InvalidInputError(f"unknown {kind} reference: {identifier}") from exc
+        cache_key = (kind, identifier)
+        meta = (stat.st_mtime_ns, stat.st_size)
+        if self._hash_cache_size > 0 and len(payload) == stat.st_size:
+            with self._cache_lock:
+                cached = self._hash_cache.get(cache_key)
+                if cached == meta and (time.time_ns() - stat.st_mtime_ns) >= self._min_cache_age_ns:
+                    self._hash_cache.move_to_end(cache_key)
+                    self.hash_cache_hits += 1
+                    return payload
         if hashlib.sha256(payload).hexdigest() != identifier:
+            with self._cache_lock:
+                self._hash_cache.pop(cache_key, None)
             raise ArtifactCorruption(f"artifact hash mismatch: {kind}/{identifier}")
+        if self._hash_cache_size > 0:
+            with self._cache_lock:
+                self.hash_cache_misses += 1
+                self._hash_cache[cache_key] = meta
+                self._hash_cache.move_to_end(cache_key)
+                while len(self._hash_cache) > self._hash_cache_size:
+                    self._hash_cache.popitem(last=False)
         return payload
 
     def read_json(self, kind: str, identifier: str) -> Any:

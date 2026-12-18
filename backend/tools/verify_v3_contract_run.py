@@ -21,6 +21,8 @@ from app.contracts.loader import ContractError  # noqa: E402
 from app.contracts.v3_schemas import load_v3_registry, validate_v3_payload_with_schema  # noqa: E402
 from app.settings import default_contracts_dir  # noqa: E402
 from app.storage.canonical_json import parse_json  # noqa: E402
+from app.v3.api_relocation_pair import _records  # noqa: E402
+from app.v3.api_relocation_pair_worker import STREAM_VERSION  # noqa: E402
 from app.warehouse_builder.api import attach_warehouse_routes  # noqa: E402
 
 
@@ -49,7 +51,9 @@ def verify_run_and_warehouse(run_dir: Path, contracts_dir: Path) -> dict[str, An
     """Validate fresh coordinator run bundle and live warehouse HTTP responses against schemas."""
     registry = load_v3_registry(contracts_dir)
     coord_schema: dict[str, Any] = registry["coordinator-run"]["schema"]
+    offer_schema: dict[str, Any] = registry["offer-plan"]["schema"]
     wh_schema: dict[str, Any] = registry["warehouse"]["schema"]
+    reloc_schema: dict[str, Any] = registry["relocation-pair-ndjson"]["schema"]
 
     resolved = _resolve_run_dir(run_dir)
     manifest = parse_json((resolved / "manifest.json").read_bytes())
@@ -107,6 +111,78 @@ def verify_run_and_warehouse(run_dir: Path, contracts_dir: Path) -> dict[str, An
             "GET /api/v3/warehouses/ci-wh/compiled",
         )
 
+    # Verify offer-plan fixtures if present
+    offer_root = contracts_dir.parent / "frontend" / "tests" / "fixtures" / "offer-plan"
+    if offer_root.is_dir():
+        for case_dir in sorted(offer_root.iterdir()):
+            api_dir = case_dir / "api"
+            if not api_dir.is_dir():
+                continue
+            res = parse_json((api_dir / "result.json").read_bytes())
+            validate_v3_payload_with_schema(
+                offer_schema, "result_response", res, f"offer-plan/{case_dir.name}/result.json"
+            )
+            dec = parse_json((api_dir / "files" / f"{res['plan_id']}.json").read_bytes())
+            validate_v3_payload_with_schema(
+                offer_schema,
+                "decision_document",
+                dec,
+                f"offer-plan/{case_dir.name}/decision.json",
+            )
+
+    # Verify relocation-pair-ndjson contract structure
+    digest_a, digest_b, digest_c = "a" * 64, "b" * 64, "c" * 64
+    cat_raw = b'{"catalog":true}'
+    cat_desc = {
+        "path": "catalog.json",
+        "bytes": len(cat_raw),
+        "sha256": sha256(cat_raw).hexdigest(),
+    }
+    inputs_desc = {"path": "inputs.json", "bytes": 12, "sha256": digest_a}
+    snap_desc = {
+        "path": "snapshots/0000000000000000.json",
+        "bytes": 10,
+        "sha256": digest_b,
+        "tick": 0,
+        "last_seq": -1,
+    }
+    header = {
+        "record_type": "header",
+        "schema_version": STREAM_VERSION,
+        "pair_id": digest_c,
+        "arm": "baseline",
+        "native_run_id": digest_a,
+        "input_hash": digest_a,
+        "pair_input_hash": digest_b,
+        "common_input_hash": digest_c,
+        "registry_common_hash": digest_a,
+        "origin": "verified_saved_native_pair",
+        "transport_manifest": {
+            "schema_version": "qoima-relocation-run-0.1.0",
+            "transport_version": "qoima-relocation-run-bundle-0.1.0",
+            "engine_version": "qoima-manual-relocation-proposal-1",
+            "run_id": digest_a,
+            "input_hash": digest_a,
+            "common_input_hash": digest_c,
+            "registry_common_hash": digest_a,
+            "inputs": inputs_desc,
+            "catalog": cat_desc,
+            "event_chunks": [],
+            "snapshot_chunks": [snap_desc],
+        },
+        "stream_descriptors": [
+            {"path": "manifest.json", "bytes": 100, "sha256": digest_b},
+            cat_desc,
+            {"path": "snapshots/0000000000000000.json", "bytes": 10, "sha256": digest_b},
+        ],
+    }
+    ndjson_lines = b"".join(_records({"header": header, "members": ((cat_desc, cat_raw),)}))
+    hdr_rec, file_rec = (parse_json(line) for line in ndjson_lines.splitlines())
+    validate_v3_payload_with_schema(
+        reloc_schema, "header_record", hdr_rec, "relocation-ndjson/header"
+    )
+    validate_v3_payload_with_schema(reloc_schema, "file_record", file_rec, "relocation-ndjson/file")
+
     return {
         "status": "passed",
         "run_dir": str(resolved),
@@ -114,6 +190,12 @@ def verify_run_and_warehouse(run_dir: Path, contracts_dir: Path) -> dict[str, An
         "event_chunks": len(manifest["event_chunks"]),
         "events_validated": event_count,
         "snapshot_chunks": len(snapshots),
+        "contracts_verified": [
+            "coordinator-run",
+            "offer-plan",
+            "warehouse",
+            "relocation-pair-ndjson",
+        ],
     }
 
 

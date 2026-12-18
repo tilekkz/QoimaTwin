@@ -12,6 +12,7 @@ from app.explanations.errors import ExplanationError
 from app.explanations.models import ComparisonFacts, GeneratedObservations
 from app.explanations.prompt import SYSTEM_PROMPT
 from app.explanations.settings import ENDPOINT, MercurySettings
+from app.explanations.validation import verify_observation_numbers
 from app.storage.canonical_json import parse_json
 
 
@@ -51,10 +52,13 @@ def _decode(
         parse_json(content)
         result = GeneratedObservations.model_validate_json(content)
         known = {fact.fact_id for fact in facts.items}
+        fact_by_id = {fact.fact_id: fact for fact in facts.items}
         if any(set(item.fact_ids) - known for item in result.observations):
             raise ValueError("unknown citation")
         if any(not item.text.strip() for item in result.observations):
             raise ValueError("empty observation")
+        for item in result.observations:
+            verify_observation_numbers(item.text, [fact_by_id[fid] for fid in item.fact_ids])
         return result
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, ValidationError):
         pass

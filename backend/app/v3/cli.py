@@ -57,6 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
             "materialize-coordinator-calendar",
         }:
             command.add_argument("--profile", type=Path, required=True)
+        if name == "simulate-coordinator":
+            command.add_argument(
+                "--format",
+                dest="output_format",
+                choices=("standard", "compact"),
+                default="standard",
+            )
+            command.add_argument("--shared-inputs", type=Path, default=None)
         if name == "materialize-workload":
             command.add_argument("--policy", type=Path, required=True)
         if name == "materialize-coordinator-calendar":
@@ -112,7 +120,13 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
             args.out,
         )
     if args.command == "simulate-coordinator":
-        return simulate_coordinator_file(args.inputs, args.profile, args.out)
+        return simulate_coordinator_file(
+            args.inputs,
+            args.profile,
+            args.out,
+            output_format=args.output_format,
+            shared_inputs_dir=args.shared_inputs,
+        )
     if args.command == "materialize-coordinator-calendar":
         return materialize_coordinator_calendar_file(
             args.inputs, args.profile, args.calendar, args.out
