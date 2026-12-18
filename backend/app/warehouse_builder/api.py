@@ -22,6 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.warehouse_builder.compile import compile_warehouse, spec_hash
 from app.warehouse_builder.models import WarehouseSpec
+from app.warehouse_builder.v3_bridge import (
+    SimulateSlottingRequest,
+    build_v3_layout_bridge,
+    simulate_warehouse_slotting,
+)
 from app.warehouse_builder.v3_import import v3_template
 
 TEMPLATES = {"qoima-144x72": v3_template}
@@ -321,6 +326,25 @@ def _view_routes(r: APIRouter, store: Store) -> None:
     async def items(wid: WarehouseId, version: int | None = None) -> list[dict[str, Any]]:
         spec = store.spec(wid, version)
         return _items(spec, store.compiled(spec)["slots"])
+
+    @r.get("/{wid}/v3-bridge")
+    async def v3_bridge(wid: WarehouseId, version: int | None = None) -> dict[str, Any]:
+        return build_v3_layout_bridge(store.spec(wid, version))
+
+    @r.post("/{wid}/simulate-slotting")
+    async def simulate_slotting(
+        wid: WarehouseId, body: SimulateSlottingRequest | None = None
+    ) -> dict[str, Any]:
+        req = body or SimulateSlottingRequest()
+        return simulate_warehouse_slotting(
+            store.spec(wid, req.version),
+            sku_daily_picks=req.sku_daily_picks,
+            walk_speed_mps=req.walk_speed_mps,
+            forklift_speed_mps=req.forklift_speed_mps,
+            move_cost_s=req.move_cost_s,
+            swap_cost_s=req.swap_cost_s,
+            max_moves=req.max_moves,
+        )
 
 
 def _read_routes(r: APIRouter, store: Store) -> None:

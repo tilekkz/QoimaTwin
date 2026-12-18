@@ -1,0 +1,30 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      QOIMA_STORE_ROOT: /var/lib/qoima
+      QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
+      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:-change-me-in-production-32bytes}"
+      QOIMA_AUTH_USERS: "${QOIMA_AUTH_USERS:-}"
+    volumes:
+      - qoima_store:/var/lib/qoima
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  qoima_store:

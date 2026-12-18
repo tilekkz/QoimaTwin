@@ -11,7 +11,6 @@ from typing import Any, Final, Literal
 from fastapi import APIRouter, FastAPI, Header, Query, Request
 from fastapi.responses import JSONResponse
 
-from app.api.auth import ROLE_ADMIN
 from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError, InvalidInputError
 from app.storage.artifacts import ArtifactCorruption
@@ -697,6 +696,8 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
         request: Request,
         body: EmergencyStopResetRequest | None = None,
     ) -> dict[str, Any]:
+        from app.api.auth import ROLE_ADMIN
+
         user = getattr(request.state, "user", None)
         if user is not None and user.role != ROLE_ADMIN:
             raise ControlForbiddenError("Administrator role required")

@@ -130,7 +130,7 @@ def finish(engine: RelocationEngine, worker: HumanState) -> None:
     if state.completed_steps != 5 or worker.node != state.plan.actor.home:
         raise RuntimeError("RELOCATION_RELEASE_PRECEDES_PAID_RETURN")
     check_payment(state, worker)
-    if effective_role(engine, job.actor_id) != "ship":
+    if effective_role(engine.kernel, job.actor_id) != "ship":
         raise RuntimeError("RELOCATION_RETURN_ROLE_CHANGED")
     engine.ledger.release_claim("relocation:" + job.job_id, job.job_id)
     state.returned_tick, state.status = engine.tick, "complete"

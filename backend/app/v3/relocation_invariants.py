@@ -118,7 +118,7 @@ def _active(engine: RelocationEngine, state: RelocationState, *, due: bool) -> N
     check_payment(state, worker)
     if worker.order_id != job.job_id or worker.task != "relocation":
         raise RuntimeError("RELOCATION_ACTOR_RELEASED_BEFORE_RETURN")
-    if effective_role(engine, job.actor_id) != "ship":
+    if effective_role(engine.kernel, job.actor_id) != "ship":
         raise RuntimeError("RELOCATION_ACTIVE_ROLE_CHANGED")
     if not exact(worker.steps, list(plan.steps[state.completed_steps :])):
         raise RuntimeError("RELOCATION_REMAINING_STEPS_CHANGED")
@@ -209,7 +209,7 @@ def _custody(engine: RelocationEngine, state: RelocationState) -> None:
 
 def check_world(engine: RelocationEngine) -> None:
     check_runtime(engine)
-    LightFlowEngine._check(engine)
+    LightFlowEngine._check(engine.kernel)
     engine._check_shipped_capacity()
     active = {
         s.plan.job.hu_id: s for s in engine.relocations.values() if s.admitted_tick is not None
@@ -249,8 +249,8 @@ def check_world(engine: RelocationEngine) -> None:
         whole_owners=owners,
         whole_claims=claims,
     )
-    check_roles(engine)
-    check_packing(engine)
-    check_units(engine)
+    check_roles(engine.kernel)
+    check_packing(engine.kernel)
+    check_units(engine.kernel)
     if engine.coordinator.unit_resources is not None:
-        check_shipping(engine)
+        check_shipping(engine.kernel)

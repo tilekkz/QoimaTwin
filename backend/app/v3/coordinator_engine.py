@@ -27,6 +27,7 @@ from app.v3.coordinator_units_invariants import check_units
 from app.v3.coordinator_units_state import UnitState
 from app.v3.coordinator_units_validate import validate_resources
 from app.v3.coordinator_validation import validate_horizon, validate_profile
+from app.v3.engine_composition import CoordinatorExtension
 from app.v3.light_flow_models import FlowCart, FlowProfile, FlowSnapshot
 from app.v3.light_flow_state import HumanState, HumanStep, OrderState
 from app.v3.staff_registry_values import ROLES
@@ -44,9 +45,11 @@ class CoordinatorEngine(WholeFlowEngine):
         conveyor: ConveyorSource,
         *,
         on_tick_settled: Callable[[FlowSnapshot, int], None] | None = None,
+        extension: CoordinatorExtension | None = None,
     ) -> None:
         validate_profile(profile)
         validate_resources(profile, conveyor)
+        self._extension = extension
         self.unit_profiles = order_views(profile)
         self.unit_states: dict[str, UnitState] = {}
         self.coordinator = profile
@@ -167,8 +170,12 @@ class CoordinatorEngine(WholeFlowEngine):
                 (state.intent.restore_by_tick, "role_deadline"),
             ):
                 heapq.heappush(self.pending, (tick, kind, state.intent.intent_id))
+        if self._extension is not None:
+            self._extension.on_initial_calendar(self)
 
     def _finish_due(self) -> None:
+        if self._extension is not None:
+            self._extension.on_before_finish_due(self)
         self.role_totals = observe.projected_exposure(self, self.tick)
         self.exposure_tick = self.tick
         due = []
@@ -183,6 +190,8 @@ class CoordinatorEngine(WholeFlowEngine):
                 self._calendar_event(kind, key)
 
     def _calendar_event(self, kind: str, key: str) -> None:
+        if self._extension is not None and self._extension.on_calendar_event(self, kind, key):
+            return
         if kind == "availability":
             if not observe.available(self, key, self.tick) and not roles.clean(
                 self, self.workers[key]
@@ -206,6 +215,16 @@ class CoordinatorEngine(WholeFlowEngine):
         roles.dispatch(self)
         super()._dispatch_round()
 
+    def _dispatch_external(self) -> None:
+        super()._dispatch_external()
+        if self._extension is not None:
+            self._extension.on_dispatch_external(self)
+
+    def _place_free(self, owner_id: str) -> bool:
+        if self._extension is not None and not self._extension.is_place_free(self, owner_id):
+            return False
+        return super()._place_free(owner_id)
+
     def _worker_eligible(self, worker: HumanState, role: str) -> bool:
         actor = worker.spec.actor_id
         state = observe.assignment(self, actor)
@@ -219,6 +238,8 @@ class CoordinatorEngine(WholeFlowEngine):
         )
 
     def _human_effect(self, order_id: str, kind: str) -> None:
+        if self._extension is not None and self._extension.on_human_effect(self, order_id, kind):
+            return
         if order_id not in self.role_states:
             super()._human_effect(order_id, kind)
 
@@ -250,9 +271,13 @@ class CoordinatorEngine(WholeFlowEngine):
                 self.unit_states[key].shipper_steps = tuple(worker.steps)
 
     def _zero_step_done(self, worker: HumanState, step: HumanStep) -> None:
+        if self._extension is not None and self._extension.on_zero_step_done(self, worker, step):
+            return
         unit_runtime.completed(self, worker, step.kind)
 
     def _task_finished(self, worker: HumanState) -> None:
+        if self._extension is not None and self._extension.on_task_finished(self, worker):
+            return
         if worker.order_id in self.role_states:
             roles.finished(self, worker)
         elif worker.order_id in self.packing_states and worker.task in {
@@ -273,6 +298,10 @@ class CoordinatorEngine(WholeFlowEngine):
         worker: HumanState | None = None,
         delta: StockDelta | None = None,
     ) -> None:
+        if self._extension is not None and self._extension.on_emit(
+            self, kind, order_id, worker=worker, delta=delta
+        ):
+            return
         if order_id in self.role_states:
             self._staff_event(kind, self.role_states[order_id], worker=worker)
         elif order_id in self.unit_contexts:
@@ -336,12 +365,18 @@ class CoordinatorEngine(WholeFlowEngine):
         return all(s.status in {"restored", "rejected"} for s in self.role_states.values())
 
     def _complete(self) -> bool:
-        return super()._complete() and self._roles_done()
+        return (
+            super()._complete()
+            and self._roles_done()
+            and (self._extension is None or self._extension.is_complete(self))
+        )
 
     def _may_stop(self) -> bool:
         return self.tick >= self.horizon
 
     def _settled_observation(self) -> None:
+        if self._extension is not None and self._extension.on_settled_observation(self):
+            return
         if self.business_tick is None and observe.business_complete(self):
             self.business_tick = self.tick
         idle = observe.resources_idle(self)
@@ -353,9 +388,14 @@ class CoordinatorEngine(WholeFlowEngine):
         super()._settled_observation()
 
     def _observe(self, tick: int) -> CoordinatorSnapshot:
-        return observe.snapshot(self, super()._observe(tick), tick)
+        base = observe.snapshot(self, super()._observe(tick), tick)
+        if self._extension is not None:
+            return self._extension.on_observe(self, base)
+        return base
 
     def _check(self) -> None:
+        if self._extension is not None and self._extension.on_check(self):
+            return
         super()._check()
         check_roles(self)
         check_packing(self)
