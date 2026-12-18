@@ -105,7 +105,12 @@ def _tool_slotting_plan(_ctx: CopilotContext, _query: str) -> list[Fact]:
 
 
 def _tool_live_snapshot(ctx: CopilotContext, _query: str) -> list[Fact]:
-    sessions = ctx.live_hub.list_sessions() if ctx.live_hub is not None else []
+    if ctx.live_hub is None:
+        return [
+            Fact(fact_id="live:session_count", value="unknown"),
+            Fact(fact_id="live:total_events", value="unknown"),
+        ]
+    sessions = ctx.live_hub.list_sessions()
     total_events = sum(int(s.get("event_count", 0)) for s in sessions)
     return [
         Fact(fact_id="live:session_count", value=len(sessions)),
@@ -115,13 +120,22 @@ def _tool_live_snapshot(ctx: CopilotContext, _query: str) -> list[Fact]:
 
 def _tool_emergency_stop(ctx: CopilotContext, _query: str) -> list[Fact]:
     if ctx.control_store is None:
-        return [Fact(fact_id="control:estop_active", value=False)]
+        return [Fact(fact_id="control:estop_active", value="unknown")]
     estop = ctx.control_store.get_emergency_stop_state()
     cmds = ctx.control_store.list_commands()
     return [
         Fact(fact_id="control:estop_active", value=bool(estop.get("active", False))),
         Fact(fact_id="control:total_commands", value=int(cmds.get("total", 0))),
     ]
+
+
+def _collect_degraded_sources(ctx: CopilotContext, tools: tuple[str, ...]) -> list[str]:
+    degraded: list[str] = []
+    if "get_emergency_stop" in tools and ctx.control_store is None:
+        degraded.append("control_store")
+    if "get_live_snapshot" in tools and ctx.live_hub is None:
+        degraded.append("live_hub")
+    return degraded
 
 
 def _tool_search_incidents(ctx: CopilotContext, query: str) -> list[Fact]:
@@ -192,13 +206,19 @@ def run_chat(ctx: CopilotContext, body: ChatRequest) -> dict[str, Any]:
         facts=collected,
         require_live=body.require_live,
     )
+    degraded_sources = _collect_degraded_sources(ctx, body.tools)
+    provider_status = (
+        "degraded" if degraded_sources and envelope.status == "ok" else envelope.status
+    )
     return {
         "tools_used": list(body.tools),
+        "degraded": bool(degraded_sources),
+        "degraded_sources": degraded_sources,
         "measured_facts": [f.model_dump(mode="json") for f in collected],
         "ai_observations": [o.model_dump(mode="json") for o in envelope.observations],
         "rag_hits": [h.model_dump(mode="json") for h in rag_hits],
         "provider": {
-            "status": envelope.status,
+            "status": provider_status,
             "provider": envelope.provider,
             "model": envelope.model,
             "cache_hit": envelope.cache_hit,

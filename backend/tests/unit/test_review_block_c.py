@@ -68,3 +68,32 @@ def test_fix13_stale_in_flight_event_reclaimed_after_timeout(tmp_path: Path) -> 
     assert res == {"tenant_id": "t1", "delivered": 1, "failed": 0}
     assert len(delivered_ids) == 1
     assert db.list_outbox("t1", status="delivered")[0]["event_id"] == delivered_ids[0]
+
+
+def test_fix14_copilot_reports_unknown_and_degraded_without_stores(tmp_path: Path) -> None:
+    from app.v3.ai.copilot import ChatRequest, CopilotContext, run_chat
+    from app.v3.ai.incident_rag import HybridIncidentIndex
+    from app.v3.ai.ml_conformal import ModelRegistry
+    from app.v3.ai.provider import AIClient, AISettings
+
+    ctx = CopilotContext(
+        ai_client=AIClient(AISettings(provider="cache_only"), cache_dir=tmp_path / "cache"),
+        rag=HybridIncidentIndex(storage_path=tmp_path / "rag" / "incidents.jsonl"),
+        model_registry=ModelRegistry(storage_dir=tmp_path / "models"),
+        live_hub=None,
+        control_store=None,
+    )
+    resp = run_chat(
+        ctx,
+        ChatRequest(
+            message="What is emergency stop and live shift status?",
+            tools=("get_emergency_stop", "get_live_snapshot"),
+            include_rag=False,
+        ),
+    )
+    facts_by_id = {f["fact_id"]: f["value"] for f in resp["measured_facts"]}
+    assert facts_by_id["control:estop_active"] == "unknown"
+    assert facts_by_id["live:session_count"] == "unknown"
+    assert facts_by_id["live:total_events"] == "unknown"
+    assert resp["degraded"] is True
+    assert set(resp["degraded_sources"]) == {"control_store", "live_hub"}
