@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.api.context import ApiContext
-from app.api.models import MaterializeRequest
 from app.api.service import BusyError, JobService
 from app.storage.artifacts import ArtifactStore
 from app.storage.canonical_json import canonical_bytes
@@ -69,12 +68,7 @@ def test_light_manual_and_v2_share_one_admission_slot(tmp_path: Path) -> None:
         with pytest.raises(BusyError):
             await jobs.submit_job(context.job("manual-v3", {}), "b" * 64)
         with pytest.raises(BusyError):
-            await jobs.submit(
-                "materialize",
-                MaterializeRequest(
-                    layout_version="qoima-72x48-v2", profile="large-normal", horizon_s=1
-                ),
-            )
+            await jobs.submit_job(context.job("receipt-v3", {}), "d" * 64)
         active.cancel()
         with pytest.raises(asyncio.CancelledError):
             await active

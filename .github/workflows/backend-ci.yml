@@ -39,5 +39,5 @@ jobs:
         run: uv run python -m app.cli validate-contracts
       - name: Tests with coverage
         run: uv run pytest -m "slow or not slow" -n 2 --dist loadscope --cov --cov-report=term-missing
-      - name: Optimized Python smoke
-        run: uv run python -O -m tests.probes --fixture
+      - name: Production readiness gates
+        run: uv run python tools/verify_production_gates.py

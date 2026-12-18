@@ -11,7 +11,7 @@ from app.api.__main__ import main
 def test_default_launch_binds_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     called: dict[str, Any] = {}
     application = object()
-    monkeypatch.setattr("app.api.__main__.create_app", lambda _: application)
+    monkeypatch.setattr("app.api.__main__.create_app", lambda *_args, **_kwargs: application)
 
     def run(app: object, *, host: str, port: int) -> None:
         called.update(app=app, host=host, port=port)

@@ -63,7 +63,7 @@ def test_receipt_job_holds_shared_slot_after_client_cancellation(tmp_path: Path)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        for kind in ("light-v3", "manual-v3", "materialize"):
+        for kind in ("light-v3", "manual-v3", "coordinator-v3"):
             with pytest.raises(BusyError):
                 await jobs.submit_job(context.job(kind, {}), "b" * 64)
         processor.release.set()

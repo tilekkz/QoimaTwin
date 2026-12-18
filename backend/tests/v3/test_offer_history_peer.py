@@ -13,12 +13,12 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from app.forecast import hgb
-from app.forecast.artifact import ForecastSnapshot, Model
-from app.forecast.fit import fit_forecast as numerical_fit
-from app.forecast.history import ForecastHistory
 from app.storage.canonical_json import canonical_bytes, parse_json
 from app.v3 import offer_forecast_kernel
+from app.v3.forecast_core import hgb
+from app.v3.forecast_core.artifact import ForecastSnapshot, Model
+from app.v3.forecast_core.fit import fit_forecast as numerical_fit
+from app.v3.forecast_core.history import ForecastHistory
 from app.v3.offer_forecast import fit_offer_forecast
 from app.v3.offer_forecast_kernel import exact
 from app.v3.offer_history import compile_offer_history, load_offer_history, verify_offer_history

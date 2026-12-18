@@ -249,14 +249,37 @@ def _gate_engine_composition() -> dict[str, Any]:
     }
 
 
+def _gate_v2_removed() -> dict[str, Any]:
+    app_root = _BACKEND_ROOT / "app"
+    legacy_dirs = (
+        "comparison",
+        "conveyor",
+        "data",
+        "explanations",
+        "exporter",
+        "forecast",
+        "inventory",
+        "navigation",
+        "planning",
+        "simulation",
+    )
+    remaining = [name for name in legacy_dirs if (app_root / name).exists()]
+    return {
+        "gate": "v2_removed_clean",
+        "passed": len(remaining) == 0,
+        "detail": {"remaining_legacy_packages": remaining},
+    }
+
+
 def run_all_gates() -> dict[str, Any]:
-    """Run all Stage 5 production verification gates and return structured result."""
+    """Run all production verification gates and return structured result."""
     gates = [
         _gate_v3_contract_registry(),
         _gate_control_accuracy(),
         _gate_control_mode_safety(),
         _gate_warehouse_v3_bridge(),
         _gate_engine_composition(),
+        _gate_v2_removed(),
     ]
     return {
         "passed": all(g["passed"] for g in gates),

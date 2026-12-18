@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from functools import partial
 
-from app.simulation.scheduler import Phase, PhaseScheduler
 from app.v3.execution_invariants import check_manual_invariants
 from app.v3.execution_plan import job_plan, next_service_wake, service_window
 from app.v3.execution_state import ManualState, Step, Work
@@ -18,6 +17,7 @@ from app.v3.execution_types import (
     PlaceSpec,
 )
 from app.v3.execution_validate import fits, validate_profile
+from app.v3.kernel.phase_scheduler import Phase, PhaseScheduler
 
 WAIT_PRIORITY = ("resources", "port_window", "no_route")
 

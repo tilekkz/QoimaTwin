@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.api.context import ApiContext, Job
-from app.api.models import MaterializeRequest
 from app.api.service import BusyError, JobService
 from app.storage.artifacts import ArtifactStore
 from app.v3.api_manual_inputs import freeze_profile
@@ -78,11 +77,9 @@ def test_shared_admission_survives_cancellation_and_drains(tmp_path: Path) -> No
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        body = MaterializeRequest(
-            layout_version="qoima-72x48-v2", profile="large-normal", horizon_s=1
-        )
+        other_job = context.job("light-v3", {"test": True})
         with pytest.raises(BusyError):
-            await service.submit("materialize", body)
+            await service.submit_job(other_job, "b" * 64)
         drain = asyncio.create_task(service.finish())
         await asyncio.sleep(0)
         assert not drain.done()

@@ -1,4 +1,4 @@
-"""Local FastAPI application; launch with python -m app.api (ADR0018)."""
+"""Local V3-only FastAPI application; launch with python -m app.api."""
 
 from __future__ import annotations
 
@@ -12,11 +12,8 @@ from fastapi import FastAPI
 from app.api.auth import AuthConfig, attach_auth
 from app.api.context import ApiContext
 from app.api.errors import attach_error_handlers
-from app.api.explanations import ExplanationService, attach_explanation_route
 from app.api.processor import Processor, ProcessProcessor
-from app.api.routes import attach_routes
 from app.api.service import JobService
-from app.explanations import MercurySettings
 from app.settings import default_contracts_dir, repository_root
 from app.storage.artifacts import ArtifactStore
 from app.v3.advisory_log import attach_advisory_log_routes
@@ -33,31 +30,28 @@ def create_app(
     *,
     processor: Processor | None = None,
     contracts_dir: Path | None = None,
-    explanation_settings: MercurySettings | None = None,
     v3_inputs: Path | None = None,
     auth: AuthConfig | None = None,
 ) -> FastAPI:
     store = ArtifactStore(store_root or repository_root() / "backend" / "artifacts" / "api")
     context = ApiContext.create(store, contracts_dir or default_contracts_dir())
-    explanations = ExplanationService(store, explanation_settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         owned = ProcessProcessor() if processor is None else None
         actual = owned if owned is not None else processor
         if actual is None:
-            raise RuntimeError("API processor initialization failed")
-        jobs = JobService(context, actual)
-        app.state.jobs = jobs
+            raise RuntimeError("missing API job processor")
+        app.state.jobs = JobService(context, actual)
+        app.state.processor = actual
         try:
             yield
         finally:
-            await jobs.finish()
-            await explanations.finish()
+            await app.state.jobs.finish()
             if owned is not None:
                 await owned.close()
 
-    app = FastAPI(title="QoimaTwin local experiment API", version="1", lifespan=lifespan)
+    app = FastAPI(title="QoimaTwin V3 Backend API", lifespan=lifespan)
     effective_auth = (
         auth
         if auth is not None
@@ -69,8 +63,6 @@ def create_app(
     )
     attach_error_handlers(app)
     attach_auth(app, effective_auth)
-    attach_routes(app, context)
-    attach_explanation_route(app, explanations)
     attach_v3_routes(app, v3_inputs)
     attach_manual_routes(app, context, v3_inputs)
     _attach_flow_routes(app, context, v3_inputs)

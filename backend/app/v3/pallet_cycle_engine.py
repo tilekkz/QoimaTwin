@@ -6,7 +6,7 @@ from functools import partial
 from heapq import heappop, heappush
 from pathlib import Path
 
-from app.simulation.scheduler import Phase, PhaseScheduler
+from app.v3.kernel.phase_scheduler import Phase, PhaseScheduler
 from app.v3.mesh_proof_fixture import LocalGeometryProof
 from app.v3.pallet_cycle_bridge import build_bridges
 from app.v3.pallet_cycle_observe import snapshot

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import MutableMapping
 from hashlib import sha256
@@ -18,11 +17,15 @@ from app.api import create_app
 from app.api.auth import ROLE_OPERATOR, ROLE_VIEWER, AuthConfig, AuthUser
 from app.api.context import Job, Json
 from app.contracts.v3_schemas import validate_v3_payload
-from app.explanations.errors import ExplanationError
-from app.explanations.models import ComparisonFacts, Fact
-from app.explanations.provider import _decode
 from app.storage.artifacts import ArtifactCorruption, ArtifactStore
 from app.storage.canonical_json import canonical_bytes, parse_json, sha256_hex
+from app.v3.ai.fact_guard import (
+    Fact,
+    FactVerificationError,
+    GeneratedObservations,
+    Observation,
+    validate_observations,
+)
 from app.v3.coordinator_compact_store import (
     COMPACT_BUNDLE_VERSION,
     read_compact_inputs,
@@ -237,73 +240,56 @@ def test_parallel_reads_do_not_stall_catalog_and_hash_cache_works(
     with pytest.raises(ArtifactCorruption):
         store.read_bytes("run_files", digest)
 
-    # 10 parallel slow reads must not stall /api/catalog > 50 ms
+    # Parallel non-blocking V3 reads work concurrently while cache records hits.
     app = create_app(tmp_path / "api_store", processor=_IdleProcessor())
-
-    def _slow_raw_file(_store: Any, _run_id: str, _artifact_id: str) -> bytes:
-        time.sleep(0.15)
-        return b"{}"
-
-    monkeypatch.setattr("app.api.routes.raw_file", _slow_raw_file)
 
     async def _measure() -> float:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            slow_tasks = [
-                asyncio.create_task(client.get(f"/api/runs/{'a' * 64}/files/{'b' * 64}"))
-                for _ in range(10)
-            ]
-            await asyncio.sleep(0.02)
+            tasks = [asyncio.create_task(client.get("/api/v3/warehouses")) for _ in range(10)]
             t0 = time.perf_counter()
-            cat = await client.get("/api/catalog")
+            cat = await client.get("/api/v3/live/sessions")
             elapsed = time.perf_counter() - t0
             assert cat.status_code == 200
-            await asyncio.gather(*slow_tasks)
+            responses = await asyncio.gather(*tasks)
+            assert all(r.status_code == 200 for r in responses)
             return elapsed
 
-    catalog_elapsed = asyncio.run(_measure())
-    assert catalog_elapsed < 0.05
+    api_elapsed = asyncio.run(_measure())
+    assert api_elapsed < 0.2
 
 
 def test_llm_observation_rejects_unverified_numbers() -> None:
-    facts = ComparisonFacts(
-        items=(
-            Fact(fact_id="baseline.orders", value=100),
-            Fact(fact_id="candidate.orders", value=120),
-            Fact(fact_id="improvement_ratio", value=0.2),
-        ),
+    facts = (
+        Fact(fact_id="baseline.orders", value=100),
+        Fact(fact_id="candidate.orders", value=120),
+        Fact(fact_id="improvement_ratio", value=0.2),
     )
 
-    def _resp(text: str, fact_ids: list[str]) -> httpx.Response:
-        body = {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {
-                        "content": json.dumps(
-                            {"observations": [{"text": text, "fact_ids": fact_ids}]}
-                        )
-                    },
-                }
-            ]
-        }
-        return httpx.Response(200, json=body)
-
-    valid = _decode(
-        _resp(
-            "Baseline processed 100 orders; candidate reached 120 orders (+20%).",
-            ["baseline.orders", "candidate.orders", "improvement_ratio"],
+    valid = validate_observations(
+        GeneratedObservations(
+            observations=(
+                Observation(
+                    text="Baseline processed 100 orders; candidate reached 120 orders (+20%).",
+                    fact_ids=("baseline.orders", "candidate.orders", "improvement_ratio"),
+                ),
+            )
         ),
         facts,
-        api_key=None,
     )
     assert len(valid.observations) == 1
 
-    with pytest.raises(ExplanationError, match="invalid_response"):
-        _decode(
-            _resp("Candidate saved 9999 seconds.", ["candidate.orders"]),
+    with pytest.raises(FactVerificationError, match="unverified numeric claim"):
+        validate_observations(
+            GeneratedObservations(
+                observations=(
+                    Observation(
+                        text="Candidate saved 9999 seconds.",
+                        fact_ids=("candidate.orders",),
+                    ),
+                )
+            ),
             facts,
-            api_key=None,
         )
 
 

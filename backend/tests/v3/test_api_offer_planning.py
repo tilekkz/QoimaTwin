@@ -107,7 +107,6 @@ def _result(root: Path) -> dict[str, Any]:
 
 
 def _guards(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.simulation.engine import Engine
     from app.v3 import input_json, inputs, offer_forecast, workload_source
     from app.v3.coordinator_engine import CoordinatorEngine
     from app.v3.light_flow_engine import LightFlowEngine
@@ -138,7 +137,6 @@ def _guards(monkeypatch: pytest.MonkeyPatch) -> None:
     for cls in (
         CoordinatorEngine,
         RelocationEngine,
-        Engine,
         LightFlowEngine,
         WholeFlowEngine,
         ReceiptFlowEngine,

@@ -16,13 +16,12 @@ def test_validate_contracts_passes_on_repository_files(
     assert main(["validate-contracts", "--contracts-dir", str(contracts_dir)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "passed"
-    assert report["summary"] == {
-        "layout_version": "qoima-72x48-v2",
-        "picker_nodes": 184,
-        "picker_edges": 205,
-        "slots": 864,
-        "conveyor_cells": 179,
-        "actors": 24,
+    assert report["v3_contracts"]["checked_artifacts"] == 28
+    assert set(report["v3_contracts"]["contracts"]) == {
+        "coordinator-run",
+        "offer-plan",
+        "warehouse",
+        "relocation-pair-ndjson",
     }
 
 

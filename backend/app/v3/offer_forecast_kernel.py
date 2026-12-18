@@ -8,9 +8,9 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import cast
 
-from app.forecast.artifact import Model
-from app.forecast.fit import fit_forecast
-from app.forecast.history import ForecastHistory
+from app.v3.forecast_core.artifact import Model
+from app.v3.forecast_core.fit import fit_forecast
+from app.v3.forecast_core.history import ForecastHistory
 from app.v3.offer_forecast_models import OfferForecastCPU, OfferForecastEvaluation, Predictions
 from app.v3.offer_history_models import OfferHistoryInputs
 
@@ -30,7 +30,12 @@ def validate_cpu(value: OfferForecastCPU) -> None:
 
 def identity() -> tuple[tuple[str, str], ...]:
     app = Path(__file__).resolve().parents[1]
-    paths = ["forecast/history.py", "forecast/fit.py", "forecast/hgb.py", "forecast/artifact.py"]
+    paths = [
+        "v3/forecast_core/history.py",
+        "v3/forecast_core/fit.py",
+        "v3/forecast_core/hgb.py",
+        "v3/forecast_core/artifact.py",
+    ]
     paths.extend(
         p.relative_to(app).as_posix() for p in sorted((app / "v3").glob("offer_forecast*.py"))
     )
