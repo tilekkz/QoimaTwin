@@ -441,6 +441,46 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
     }
 
 
+def _gate_relational_multi_warehouse() -> dict[str, Any]:
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+
+    pg_sql = _BACKEND_ROOT / "migrations" / "postgres" / "0001_init_v3_immutable_outbox.sql"
+    sql_ok = pg_sql.exists() and "prevent_audit_mutation" in pg_sql.read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        app = create_app(store_root=Path(tmp_dir) / "store")
+        client = TestClient(app)
+        triggers_ok = bool(app.state.ledger_db.verify_immutability_triggers())
+        client.post("/api/v3/tenants", json={"tenant_id": "wh-a", "name": "Almaty Hub"})
+        client.post("/api/v3/tenants", json={"tenant_id": "wh-b", "name": "Astana Hub"})
+        client.post("/api/v3/tenants/wh-a/emergency-stop", json={"reason": "zone_a_check"})
+        estop_a = client.get("/api/v3/tenants/wh-a/emergency-stop").json()["active"]
+        estop_b = client.get("/api/v3/tenants/wh-b/emergency-stop").json()["active"]
+        outbox_before = client.get("/api/v3/tenants/wh-a/outbox?status=pending").json()["total"]
+        drain = client.post("/api/v3/tenants/wh-a/outbox/drain").json()
+        outbox_after = client.get("/api/v3/tenants/wh-a/outbox?status=pending").json()["total"]
+        passed = (
+            sql_ok
+            and triggers_ok
+            and estop_a is True
+            and estop_b is False
+            and outbox_before == 1
+            and drain["delivered"] == 1
+            and outbox_after == 0
+        )
+    return {
+        "gate": "relational_immutability_and_multi_warehouse",
+        "passed": passed,
+        "detail": {
+            "postgres_ddl_present": sql_ok,
+            "sqlite_triggers_enforced": triggers_ok,
+            "tenant_estop_isolated": estop_a is True and estop_b is False,
+            "outbox_delivered": drain["delivered"] == 1 and outbox_after == 0,
+        },
+    }
+
+
 def run_all_gates() -> dict[str, Any]:
     """Run all production verification gates and return structured result."""
     gates = [
@@ -453,6 +493,7 @@ def run_all_gates() -> dict[str, Any]:
         _gate_ai_evals(),
         _gate_observability_security(),
         _gate_wms_vda5050_fleet(),
+        _gate_relational_multi_warehouse(),
     ]
     return {
         "passed": all(g["passed"] for g in gates),

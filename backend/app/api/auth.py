@@ -248,6 +248,8 @@ def _register_auth_middleware(
         admin_only = (
             path.startswith("/api/v3/admin")
             or path.startswith("/api/v3/auth/api-keys")
+            or (path == "/api/v3/tenants" and request.method == "POST")
+            or (path.startswith("/api/v3/tenants/") and path.endswith("/emergency-stop/reset"))
             or path == "/api/v3/control/emergency-stop/reset"
             or path == "/api/v3/ai/models/retrain"
         )

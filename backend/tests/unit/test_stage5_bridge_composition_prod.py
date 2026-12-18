@@ -138,5 +138,5 @@ def test_p2_11_engine_composition_and_domain_facades() -> None:
 def test_production_gates_verifier_passes() -> None:
     report = run_all_gates()
     assert report["passed"] is True
-    assert len(report["gates"]) == 9
+    assert len(report["gates"]) == 10
     assert all(gate["passed"] for gate in report["gates"])

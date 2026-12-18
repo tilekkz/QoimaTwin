@@ -31,6 +31,7 @@ from app.v3.control_commands import attach_control_routes
 from app.v3.control_gate import attach_control_gate_routes
 from app.v3.integrations import attach_integration_routes
 from app.v3.live_stream import attach_live_stream_routes
+from app.v3.multi_warehouse import attach_multi_warehouse_routes
 from app.v3.registration import attach_v3_routes
 from app.warehouse_builder.api import attach_warehouse_routes
 
@@ -56,6 +57,7 @@ def _attach_platform_routes(
         control_store=control_store,
         wms_secret=wms_secret,
     )
+    attach_multi_warehouse_routes(app, db_path=store.root / "ledger.sqlite3", live_hub=live_hub)
     return live_hub, control_store
 
 
