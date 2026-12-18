@@ -39,10 +39,10 @@ def test_coordinator_dispatch_uses_its_own_source_wrapper(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[tuple[Any, ...]] = []
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
-    def fake(*args: Any) -> dict[str, Any]:
-        seen.append(args)
+    def fake(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen.append((args, kwargs))
         return {"status": "partial", "test_double": "dispatch only"}
 
     monkeypatch.setattr(cli, "simulate_coordinator_file", fake)
@@ -58,7 +58,12 @@ def test_coordinator_dispatch_uses_its_own_source_wrapper(
         ]
     )
     assert cli._execute(args)["status"] == "partial"
-    assert seen == [(Path("source"), Path("p.json"), tmp_path / "run")]
+    assert seen == [
+        (
+            (Path("source"), Path("p.json"), tmp_path / "run"),
+            {"output_format": "standard", "shared_inputs_dir": None},
+        )
+    ]
 
 
 def test_pair_parser_requires_two_explicit_profiles_and_supported_scenario(tmp_path: Path) -> None:

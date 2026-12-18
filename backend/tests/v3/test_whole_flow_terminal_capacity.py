@@ -4,6 +4,9 @@ from dataclasses import replace
 
 import pytest
 
+from app.v3.conveyor_models import ConveyorSource
+from app.v3.kernel.protocols import BaseSubsystem
+from app.v3.simulation_kernel_types import KernelProtocol
 from app.v3.whole_flow_engine import WholeFlowEngine
 from app.v3.whole_flow_models import WholeFlowProfile
 from tests.v3.test_light_flow_fixtures import hand_orders
@@ -68,18 +71,31 @@ def test_two_destination_places_allow_both_named_ports_to_work() -> None:
     assert outcome.status == "complete"
 
 
+class _OverbookingSubsystem(BaseSubsystem):
+    """Ignore parcel reservations when checking owner capacity."""
+
+    def __init__(self) -> None:
+        self.engine: WholeFlowEngine | None = None
+
+    def has_owner_capacity(self, kernel: KernelProtocol, owner_id: str) -> bool | None:
+        assert self.engine is not None
+        reserved = sum(
+            self.engine.whole_ports[state.spec.port_id].shipped_owner == owner_id
+            and state.port_reserved_tick is not None
+            and state.shipped_tick is None
+            for state in self.engine.whole_orders.values()
+        )
+        occupied = sum(c.owner_id == owner_id for c in kernel.ledger.snapshot().containers)
+        return occupied + reserved < self.engine.owner_specs[owner_id].capacity
+
+
 class OverbookingEngine(WholeFlowEngine):
     """Model faulty admission while retaining all settled-state invariants."""
 
-    def _has_owner_capacity(self, owner_id: str) -> bool:
-        reserved = sum(
-            self.whole_ports[state.spec.port_id].shipped_owner == owner_id
-            and state.port_reserved_tick is not None
-            and state.shipped_tick is None
-            for state in self.whole_orders.values()
-        )
-        occupied = sum(c.owner_id == owner_id for c in self.ledger.snapshot().containers)
-        return occupied + reserved < self.owner_specs[owner_id].capacity
+    def __init__(self, profile: WholeFlowProfile, conveyor: ConveyorSource) -> None:
+        self._overbooker = _OverbookingSubsystem()
+        super().__init__(profile, conveyor, extra_subsystems=(self._overbooker,))
+        self._overbooker.engine = self
 
 
 def test_settled_invariants_reject_a_second_promise_even_before_stock_moves() -> None:

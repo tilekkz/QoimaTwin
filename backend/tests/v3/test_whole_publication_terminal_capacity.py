@@ -3,10 +3,14 @@
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from app.storage.canonical_json import canonical_bytes
+from app.v3.conveyor_models import ConveyorSource
+from app.v3.kernel.protocols import BaseSubsystem
+from app.v3.simulation_kernel_types import KernelProtocol
 from app.v3.stock_models import StockOwner
 from app.v3.whole_flow_engine import WholeFlowEngine
 from app.v3.whole_flow_models import WholeFlowOutcome, WholeFlowProfile
@@ -17,21 +21,39 @@ from tests.v3.test_receipt_flow_fixtures import SECOND, receipt_conveyor, receip
 from tests.v3.test_whole_flow_fixtures import whole_hand_profile
 
 
+class _OverbookingSubsystem(BaseSubsystem):
+    """Ignore parcel reservations when checking owner capacity."""
+
+    def __init__(self) -> None:
+        self.engine: WholeFlowEngine | None = None
+
+    def has_owner_capacity(self, kernel: KernelProtocol, owner_id: str) -> bool | None:
+        assert self.engine is not None
+        reserved = sum(
+            self.engine.whole_ports[s.spec.port_id].shipped_owner == owner_id
+            and s.port_reserved_tick is not None
+            and s.shipped_tick is None
+            for s in self.engine.whole_orders.values()
+        )
+        occupied = sum(c.owner_id == owner_id for c in kernel.ledger.snapshot().containers)
+        return occupied + reserved < self.engine.owner_specs[owner_id].capacity
+
+
 class FaultyTerminalProducer(WholeFlowEngine):
     """Reproduce the old admission bug while retaining all unrelated runtime guards."""
 
-    def _has_owner_capacity(self, owner_id: str) -> bool:
-        reserved = sum(
-            self.whole_ports[s.spec.port_id].shipped_owner == owner_id
-            and s.port_reserved_tick is not None
-            and s.shipped_tick is None
-            for s in self.whole_orders.values()
+    def __init__(self, profile: WholeFlowProfile, conveyor: ConveyorSource) -> None:
+        self._overbooker = _OverbookingSubsystem()
+        super().__init__(profile, conveyor, extra_subsystems=(self._overbooker,))
+        self._overbooker.engine = self
+        # Only the new terminal check is bypassed to produce a malformed test trace.
+        self._skip_check = patch.object(
+            self.whole_subsystem, "check_shipped_capacity", lambda _kernel: None
         )
-        occupied = sum(c.owner_id == owner_id for c in self.ledger.snapshot().containers)
-        return occupied + reserved < self.owner_specs[owner_id].capacity
 
-    def _check_shipped_capacity(self) -> None:
-        """Only the new terminal check is bypassed to produce a malformed test trace."""
+    def run(self, horizon_tick: int, end_tick: int) -> WholeFlowOutcome:
+        with self._skip_check:
+            return super().run(horizon_tick, end_tick)
 
 
 def mixed_profile(capacity: int = 1, *, separate_owner: bool = False) -> WholeFlowProfile:
