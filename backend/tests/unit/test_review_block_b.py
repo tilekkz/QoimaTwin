@@ -364,3 +364,141 @@ def test_fix10_container_configs_enforce_single_worker() -> None:
     assert '"--workers", "2"' not in dockerfile
     assert '"--workers", "1"' in compose
     assert '"--workers", "1"' in compose_ai
+
+
+def _iter_api_routes(routes: list[Any], prefix: str = "") -> list[tuple[str, Any]]:
+    found: list[tuple[str, Any]] = []
+    for route in routes:
+        orig_router = getattr(route, "original_router", None)
+        if orig_router is not None:
+            inc_ctx = getattr(route, "include_context", None)
+            sub_prefix = prefix + (getattr(inc_ctx, "prefix", "") or "")
+            found.extend(_iter_api_routes(list(orig_router.routes), sub_prefix))
+            continue
+        path = getattr(route, "path", None)
+        endpoint = getattr(route, "endpoint", None)
+        if isinstance(path, str) and endpoint is not None:
+            full_path = path if path.startswith(prefix) else prefix + path
+            found.append((full_path, route))
+    return found
+
+
+def test_fix11_blocking_routes_are_sync_or_offloaded(tmp_path: Path) -> None:
+    import inspect
+
+    app = create_app(store_root=tmp_path / "store", auth=None)
+    prefixes = ("/api/v3/control", "/api/v3/integrations", "/api/v3/tenants")
+    offenders: list[str] = []
+    checked = 0
+    for full_path, route in _iter_api_routes(list(app.routes)):
+        if not full_path.startswith(prefixes):
+            continue
+        checked += 1
+        methods: set[str] = getattr(route, "methods", set())
+        if full_path == "/api/v3/control/gate" and "GET" in methods:
+            source = inspect.getsource(route.endpoint)
+            if "to_thread" not in source:
+                offenders.append(f"GET {full_path} missing to_thread")
+            continue
+        if full_path == "/api/v3/integrations/wms/events" and "POST" in methods:
+            source = inspect.getsource(route.endpoint)
+            if "to_thread.run_sync" not in source:
+                offenders.append(f"POST {full_path} missing to_thread.run_sync")
+            continue
+        if inspect.iscoroutinefunction(route.endpoint):
+            offenders.append(f"{sorted(methods)} {full_path}")
+    assert checked >= 15, f"Expected >= 15 routes checked, got {checked}"
+    assert offenders == [], f"Blocking async routes found: {offenders}"
+
+
+@pytest.mark.slow
+def test_fix11_estop_on_10k_events_under_200ms(tmp_path: Path) -> None:
+    import time
+
+    from app.storage.canonical_json import canonical_bytes, sha256_hex
+    from app.v3.control_commands import GENESIS_SHA256, ControlCommandStore
+
+    store_dir = tmp_path / "control"
+    store_dir.mkdir(parents=True, exist_ok=True)
+    events_path = store_dir / "commands.jsonl"
+    prev_sha = GENESIS_SHA256
+    chunks: list[bytes] = []
+    seq = 0
+    for idx in range(5_000):
+        cmd_id = f"cmd-{idx:06d}"
+        steps = [
+            (
+                "command_created",
+                {
+                    "command_type": "relocate_hu",
+                    "hu_id": f"HU-{idx}",
+                    "from_slot_id": "A1",
+                    "to_slot_id": "B1",
+                    "actor_id": "AMR-1",
+                    "plan_id": None,
+                    "reason": "",
+                    "payload_sha256": "0" * 64,
+                    "idempotency_key": None,
+                },
+            ),
+            ("command_completed", {"outcome": "completed", "reason": "done"}),
+        ]
+        for ev_type, payload in steps:
+            core: dict[str, Any] = {
+                "seq": seq,
+                "event_type": ev_type,
+                "recorded_at": "2026-12-19T00:00:00Z",
+                "actor": "seed",
+                "actor_role": "оператор",
+                "prev_entry_sha256": prev_sha,
+                "command_id": cmd_id,
+                "payload": payload,
+            }
+            entry = {**core, "entry_id": f"ctrl-{seq:06d}-{sha256_hex(core)[:12]}"}
+            entry["entry_sha256"] = sha256_hex(entry)
+            prev_sha = str(entry["entry_sha256"])
+            chunks.append(canonical_bytes(entry) + b"\n")
+            seq += 1
+    events_path.write_bytes(b"".join(chunks))
+
+    store = ControlCommandStore(store_dir)
+    assert store.list_commands()["total"] == 5_000
+
+    t0 = time.perf_counter()
+    res = store.trigger_emergency_stop(reason="10k_perf", actor="op1", actor_role="оператор")
+    elapsed = time.perf_counter() - t0
+    assert res["active"] is True
+    assert res["audit_ok"] is True
+    assert elapsed < 0.20, f"E-STOP took {elapsed:.3f}s (>= 0.20s)"
+
+
+def test_fix11_in_place_same_size_tamper_still_detected(tmp_path: Path) -> None:
+    from app.storage.artifacts import ArtifactCorruption
+    from app.v3.control_commands import ControlCommandCreate, ControlCommandStore
+
+    store = ControlCommandStore(tmp_path / "control")
+    store.create_command(
+        ControlCommandCreate(
+            command_type="relocate_hu",
+            hu_id="HU-101",
+            from_slot_id="A1",
+            to_slot_id="B1",
+            actor_id="AMR-1",
+        ),
+        idempotency_key=None,
+        actor="op1",
+        actor_role="оператор",
+    )
+    assert store.list_commands()["total"] == 1
+
+    raw = store.events_path.read_text(encoding="utf-8")
+    tampered = raw.replace("HU-101", "HU-999", 1)
+    assert len(tampered) == len(raw)
+    old_stat = store.events_path.stat()
+    store.events_path.write_text(tampered, encoding="utf-8")
+    os.utime(store.events_path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 1_000_000_000))
+
+    with pytest.raises(ArtifactCorruption):
+        store.list_commands()
+    with pytest.raises(ArtifactCorruption):
+        store.get_audit()

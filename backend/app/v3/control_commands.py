@@ -133,6 +133,133 @@ class ControlCommandStore:
         self.events_path = self.root / "commands.jsonl"
         self.emergency_path = self.root / "emergency-stop.json"
         self._lock = threading.Lock()
+        self._cached_offset = 0
+        self._cached_mtime_ns = -1
+        self._cached_seq = 0
+        self._cached_head_sha = GENESIS_SHA256
+        self._cached_commands: dict[str, dict[str, Any]] = {}
+        self._cached_idempotency: dict[str, tuple[str, str]] = {}
+
+    def _reset_cache(self) -> None:
+        self._cached_offset = 0
+        self._cached_mtime_ns = -1
+        self._cached_seq = 0
+        self._cached_head_sha = GENESIS_SHA256
+        self._cached_commands = {}
+        self._cached_idempotency = {}
+
+    def _verify_and_apply_lines(
+        self,
+        raw_lines: list[bytes],
+        *,
+        start_seq: int,
+        start_prev: str,
+        commands: dict[str, dict[str, Any]],
+        idempotency: dict[str, tuple[str, str]],
+    ) -> tuple[int, str]:
+        seq = start_seq
+        expected_prev = start_prev
+        try:
+            for line in raw_lines:
+                if not line:
+                    raise ValueError("empty line in control audit log")
+                row = parse_json(line)
+                if not isinstance(row, dict):
+                    raise ValueError("control audit row must be a JSON object")
+                if row.get("seq") != seq:
+                    raise ValueError(f"non-contiguous seq at index {seq}")
+                if row.get("prev_entry_sha256") != expected_prev:
+                    raise ValueError(f"hash chain mismatch at seq {seq}")
+                recorded_sha = row.get("entry_sha256")
+                if not isinstance(recorded_sha, str):
+                    raise ValueError(f"missing entry_sha256 at seq {seq}")
+                computed_sha = sha256_hex({k: v for k, v in row.items() if k != "entry_sha256"})
+                if computed_sha != recorded_sha:
+                    raise ValueError(f"entry_sha256 tampered at seq {seq}")
+                self._apply_control_event(row, commands, idempotency)
+                expected_prev = recorded_sha
+                seq += 1
+        except (ValueError, TypeError, KeyError, OSError, ArtifactCorruption) as exc:
+            raise ArtifactCorruption("Control command audit log integrity check failed") from exc
+        return seq, expected_prev
+
+    def _sync_cache(self) -> None:
+        if not self.events_path.exists():
+            self._reset_cache()
+            return
+        st = self.events_path.stat()
+        if st.st_size == self._cached_offset and st.st_mtime_ns == self._cached_mtime_ns:
+            return
+        if self._cached_mtime_ns >= 0 and st.st_size > self._cached_offset:
+            with self.events_path.open("rb") as handle:
+                handle.seek(self._cached_offset)
+                tail_lines = handle.read().splitlines()
+            seq, head = self._verify_and_apply_lines(
+                tail_lines,
+                start_seq=self._cached_seq,
+                start_prev=self._cached_head_sha,
+                commands=self._cached_commands,
+                idempotency=self._cached_idempotency,
+            )
+            self._cached_seq, self._cached_head_sha = seq, head
+            self._cached_offset, self._cached_mtime_ns = st.st_size, st.st_mtime_ns
+            return
+        commands: dict[str, dict[str, Any]] = {}
+        idempotency: dict[str, tuple[str, str]] = {}
+        try:
+            raw_lines = self.events_path.read_bytes().splitlines()
+            seq, head = self._verify_and_apply_lines(
+                raw_lines,
+                start_seq=0,
+                start_prev=GENESIS_SHA256,
+                commands=commands,
+                idempotency=idempotency,
+            )
+        except Exception:
+            self._reset_cache()
+            raise
+        self._cached_commands, self._cached_idempotency = commands, idempotency
+        self._cached_seq, self._cached_head_sha = seq, head
+        self._cached_offset, self._cached_mtime_ns = st.st_size, st.st_mtime_ns
+
+    def _append_events_cached(
+        self,
+        specs: list[tuple[str, str | None, dict[str, Any], str, str | None]],
+    ) -> list[dict[str, Any]]:
+        if not specs:
+            return []
+        seq = self._cached_seq
+        prev_sha = self._cached_head_sha
+        appended: list[dict[str, Any]] = []
+        raw_chunks: list[bytes] = []
+        for event_type, command_id, payload, actor, actor_role in specs:
+            core: dict[str, Any] = {
+                "seq": seq,
+                "event_type": event_type,
+                "recorded_at": _now_iso(),
+                "actor": actor,
+                "actor_role": actor_role,
+                "prev_entry_sha256": prev_sha,
+                "command_id": command_id,
+                "payload": payload,
+            }
+            content_sha = sha256_hex(core)
+            entry: dict[str, Any] = {**core, "entry_id": f"ctrl-{seq:06d}-{content_sha[:12]}"}
+            entry["entry_sha256"] = sha256_hex(entry)
+            prev_sha = str(entry["entry_sha256"])
+            seq += 1
+            appended.append(entry)
+            raw_chunks.append(canonical_bytes(entry) + b"\n")
+        with self.events_path.open("ab") as handle:
+            handle.write(b"".join(raw_chunks))
+            handle.flush()
+            os.fsync(handle.fileno())
+        for entry in appended:
+            self._apply_control_event(entry, self._cached_commands, self._cached_idempotency)
+        st = self.events_path.stat()
+        self._cached_seq, self._cached_head_sha = seq, prev_sha
+        self._cached_offset, self._cached_mtime_ns = st.st_size, st.st_mtime_ns
+        return appended
 
     def _read_emergency_stop(self) -> dict[str, Any]:
         if not self.emergency_path.exists():
@@ -309,35 +436,31 @@ class ControlCommandStore:
 
         with self._lock:
             estop = self._read_emergency_stop()
-            events = self._read_and_verify_events()
-            commands, idempotency_index = self._rebuild_state(events)
+            self._sync_cache()
 
-            if normalized_key is not None and normalized_key in idempotency_index:
-                existing_id, existing_sha = idempotency_index[normalized_key]
+            if normalized_key is not None and normalized_key in self._cached_idempotency:
+                existing_id, existing_sha = self._cached_idempotency[normalized_key]
                 if existing_sha != payload_sha:
                     raise ControlCommandConflictError(
                         "Idempotency-Key already used with a different payload"
                     )
                 if estop["active"]:
                     raise EmergencyStopActiveError("Control Mode locked: emergency stop is active")
-                return dict(commands[existing_id]), True
+                return dict(self._cached_commands[existing_id]), True
 
             if estop["active"]:
                 raise EmergencyStopActiveError("Control Mode locked: emergency stop is active")
 
-            seq = len(events)
-            command_id = f"cmd-{seq:06d}-{payload_sha[:12]}"
+            command_id = f"cmd-{self._cached_seq:06d}-{payload_sha[:12]}"
             event_payload: dict[str, Any] = {
                 **payload_dict,
                 "payload_sha256": payload_sha,
                 "idempotency_key": normalized_key,
             }
-            appended = self._append_events(
-                events,
-                [("command_created", command_id, event_payload, actor, actor_role)],
+            self._append_events_cached(
+                [("command_created", command_id, event_payload, actor, actor_role)]
             )
-            updated_commands, _ = self._rebuild_state([*events, *appended])
-            return dict(updated_commands[command_id]), False
+            return dict(self._cached_commands[command_id]), False
 
     def _transition_command(
         self,
@@ -355,9 +478,8 @@ class ControlCommandStore:
                 estop = self._read_emergency_stop()
                 if estop["active"]:
                     raise EmergencyStopActiveError("Control Mode locked: emergency stop is active")
-            events = self._read_and_verify_events()
-            commands, _ = self._rebuild_state(events)
-            cmd = commands.get(command_id)
+            self._sync_cache()
+            cmd = self._cached_commands.get(command_id)
             if cmd is None:
                 raise ControlCommandNotFoundError(f"Unknown command_id: {command_id}")
             if cmd["status"] not in expected_statuses:
@@ -365,12 +487,8 @@ class ControlCommandStore:
                 raise ControlCommandConflictError(
                     f"Command {command_id} in status '{cmd['status']}' (expected one of: {allowed})"
                 )
-            appended = self._append_events(
-                events,
-                [(event_type, command_id, payload, actor, actor_role)],
-            )
-            updated_commands, _ = self._rebuild_state([*events, *appended])
-            return dict(updated_commands[command_id])
+            self._append_events_cached([(event_type, command_id, payload, actor, actor_role)])
+            return dict(self._cached_commands[command_id])
 
     def confirm_command(
         self,
@@ -494,12 +612,11 @@ class ControlCommandStore:
         actor_role: str | None,
     ) -> tuple[list[str], list[str], bool]:
         try:
-            events = self._read_and_verify_events()
-            commands, _ = self._rebuild_state(events)
+            self._sync_cache()
             specs, cancelled_ids, aborted_ids = self._collect_estop_specs(
-                commands, clean_reason=clean_reason, actor=actor, actor_role=actor_role
+                self._cached_commands, clean_reason=clean_reason, actor=actor, actor_role=actor_role
             )
-            self._append_events(events, specs)
+            self._append_events_cached(specs)
             state["cancelled_command_ids"] = cancelled_ids
             state["aborted_command_ids"] = aborted_ids
             self._write_emergency_stop(state)
@@ -560,18 +677,9 @@ class ControlCommandStore:
         clean_reason = reason.strip()
         with self._lock:
             current = self._read_emergency_stop()
-            events = self._read_and_verify_events()
-            self._append_events(
-                events,
-                [
-                    (
-                        "emergency_stop_reset",
-                        None,
-                        {"reason": clean_reason},
-                        actor,
-                        actor_role,
-                    )
-                ],
+            self._sync_cache()
+            self._append_events_cached(
+                [("emergency_stop_reset", None, {"reason": clean_reason}, actor, actor_role)]
             )
             updated: dict[str, Any] = {
                 **current,
@@ -592,10 +700,13 @@ class ControlCommandStore:
     def list_commands(self, *, status: str | None = None) -> dict[str, Any]:
         with self._lock:
             estop = self._read_emergency_stop()
-            events = self._read_and_verify_events()
-            commands, _ = self._rebuild_state(events)
-        items = [cmd for cmd in commands.values() if status is None or cmd["status"] == status]
-        head_sha = events[-1]["entry_sha256"] if events else GENESIS_SHA256
+            self._sync_cache()
+            items = [
+                dict(cmd)
+                for cmd in self._cached_commands.values()
+                if status is None or cmd["status"] == status
+            ]
+            head_sha = self._cached_head_sha
         return {
             "emergency_stop_active": estop["active"],
             "total": len(items),
@@ -605,9 +716,8 @@ class ControlCommandStore:
 
     def get_command(self, command_id: str) -> dict[str, Any]:
         with self._lock:
-            events = self._read_and_verify_events()
-            commands, _ = self._rebuild_state(events)
-        cmd = commands.get(command_id)
+            self._sync_cache()
+            cmd = self._cached_commands.get(command_id)
         if cmd is None:
             raise ControlCommandNotFoundError(f"Unknown command_id: {command_id}")
         return dict(cmd)
@@ -628,7 +738,7 @@ class ControlCommandStore:
 
 def _register_command_read_create_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/commands")
-    async def create_control_command(
+    def create_control_command(
         body: ControlCommandCreate,
         request: Request,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -643,17 +753,17 @@ def _register_command_read_create_routes(router: APIRouter, store: ControlComman
         )
 
     @router.get("/commands")
-    async def list_control_commands(status: str | None = Query(default=None)) -> dict[str, Any]:
+    def list_control_commands(status: str | None = Query(default=None)) -> dict[str, Any]:
         return store.list_commands(status=status)
 
     @router.get("/commands/{command_id}")
-    async def get_control_command(command_id: str) -> dict[str, Any]:
+    def get_control_command(command_id: str) -> dict[str, Any]:
         return store.get_command(command_id)
 
 
 def _register_confirm_dispatch_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/commands/{command_id}/confirm")
-    async def confirm_control_command(
+    def confirm_control_command(
         command_id: str,
         request: Request,
         body: CommandTransitionRequest | None = None,
@@ -667,7 +777,7 @@ def _register_confirm_dispatch_routes(router: APIRouter, store: ControlCommandSt
         }
 
     @router.post("/commands/{command_id}/dispatch")
-    async def dispatch_control_command(
+    def dispatch_control_command(
         command_id: str,
         request: Request,
         body: CommandTransitionRequest | None = None,
@@ -685,7 +795,7 @@ def _register_command_lifecycle_routes(router: APIRouter, store: ControlCommandS
     _register_confirm_dispatch_routes(router, store)
 
     @router.post("/commands/{command_id}/complete")
-    async def complete_control_command(
+    def complete_control_command(
         command_id: str,
         request: Request,
         body: CommandCompleteRequest,
@@ -702,7 +812,7 @@ def _register_command_lifecycle_routes(router: APIRouter, store: ControlCommandS
         }
 
     @router.post("/commands/{command_id}/cancel")
-    async def cancel_control_command(
+    def cancel_control_command(
         command_id: str,
         request: Request,
         body: CommandTransitionRequest | None = None,
@@ -718,7 +828,7 @@ def _register_command_lifecycle_routes(router: APIRouter, store: ControlCommandS
 
 def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/emergency-stop")
-    async def trigger_emergency_stop(
+    def trigger_emergency_stop(
         body: EmergencyStopRequest,
         request: Request,
     ) -> dict[str, Any]:
@@ -735,7 +845,7 @@ def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) ->
         )
 
     @router.post("/emergency-stop/reset")
-    async def reset_emergency_stop(
+    def reset_emergency_stop(
         request: Request,
         body: EmergencyStopResetRequest | None = None,
     ) -> dict[str, Any]:
@@ -751,11 +861,11 @@ def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) ->
         return store.reset_emergency_stop(reason=reason, actor=actor, actor_role=actor_role)
 
     @router.get("/emergency-stop")
-    async def get_emergency_stop() -> dict[str, Any]:
+    def get_emergency_stop() -> dict[str, Any]:
         return store.get_emergency_stop_state()
 
     @router.get("/audit")
-    async def get_control_audit() -> dict[str, Any]:
+    def get_control_audit() -> dict[str, Any]:
         return store.get_audit()
 
 

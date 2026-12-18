@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, FastAPI, Request
 from pydantic import Field
 
@@ -63,32 +64,34 @@ def _register_wms_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.post("/wms/events")
     async def ingest_wms_event(request: Request) -> dict[str, Any]:
         raw_body = await request.body()
-        ctx.wms_ingestor.verify_and_record_request(
-            request.headers.get("x-wms-timestamp"),
-            request.headers.get("x-wms-signature"),
-            raw_body,
-        )
-        try:
-            parsed = parse_json(raw_body)
-        except Exception as exc:
-            raise InvalidInputError("Invalid WMS JSON webhook body") from exc
-        payload = WmsWebhookPayload.model_validate(parsed)
-        return ctx.wms_ingestor.ingest(payload)
+        ts_header = request.headers.get("x-wms-timestamp")
+        sig_header = request.headers.get("x-wms-signature")
+
+        def _process() -> dict[str, Any]:
+            ctx.wms_ingestor.verify_and_record_request(ts_header, sig_header, raw_body)
+            try:
+                parsed = parse_json(raw_body)
+            except Exception as exc:
+                raise InvalidInputError("Invalid WMS JSON webhook body") from exc
+            payload = WmsWebhookPayload.model_validate(parsed)
+            return ctx.wms_ingestor.ingest(payload)
+
+        return await anyio.to_thread.run_sync(_process)
 
     @router.get("/wms/events")
-    async def list_wms_events() -> dict[str, Any]:
+    def list_wms_events() -> dict[str, Any]:
         events = ctx.wms_ingestor.list_events()
         return {"events": events, "total": len(events)}
 
 
 def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.get("/fleet/robots")
-    async def list_fleet_robots() -> dict[str, Any]:
+    def list_fleet_robots() -> dict[str, Any]:
         robots = ctx.fleet_adapter.list_robots()
         return {"robots": robots, "total": len(robots)}
 
     @router.post("/fleet/robots", status_code=201)
-    async def register_fleet_robot(body: RobotRegisterRequest) -> dict[str, Any]:
+    def register_fleet_robot(body: RobotRegisterRequest) -> dict[str, Any]:
         key = f"{body.manufacturer}/{body.serial_number}"
         reg = ctx.fleet_adapter.register_robot(body.manufacturer, body.serial_number)
         if key not in ctx.emulators:
@@ -102,9 +105,7 @@ def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
         return {"robot": reg}
 
     @router.post("/fleet/dispatch")
-    async def dispatch_fleet_command(
-        body: FleetDispatchRequest, request: Request
-    ) -> dict[str, Any]:
+    def dispatch_fleet_command(body: FleetDispatchRequest, request: Request) -> dict[str, Any]:
         actor, actor_role = _actor_identity(request)
         return ctx.fleet_adapter.dispatch_command(
             body.command_id,
@@ -117,7 +118,7 @@ def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
 
 def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.post("/fleet/robots/{serial_number}/step")
-    async def step_fleet_robot(
+    def step_fleet_robot(
         serial_number: str, body: RobotStepRequest | None = None
     ) -> dict[str, Any]:
         cfg = body or RobotStepRequest()
@@ -129,9 +130,7 @@ def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -
         return {"state": state.model_dump(mode="json", by_alias=True)}
 
     @router.post("/fleet/emergency-stop")
-    async def fleet_emergency_stop(
-        body: FleetEmergencyStopRequest, request: Request
-    ) -> dict[str, Any]:
+    def fleet_emergency_stop(body: FleetEmergencyStopRequest, request: Request) -> dict[str, Any]:
         from app.v3.emergency import trigger_global_emergency_stop
 
         actor, actor_role = _actor_identity(request)

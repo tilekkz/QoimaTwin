@@ -59,12 +59,12 @@ def _require_admin(request: Request) -> None:
 
 def _register_tenant_crud_routes(router: APIRouter, db: LedgerBackend) -> None:
     @router.get("")
-    async def list_tenants() -> dict[str, Any]:
+    def list_tenants() -> dict[str, Any]:
         rows = db.list_tenants()
         return {"tenants": rows, "total": len(rows)}
 
     @router.post("", status_code=201)
-    async def create_tenant(body: TenantCreateRequest, request: Request) -> dict[str, Any]:
+    def create_tenant(body: TenantCreateRequest, request: Request) -> dict[str, Any]:
         _require_admin(request)
         tenant = db.create_tenant(
             body.tenant_id, body.name, region=body.region, timezone=body.timezone
@@ -72,13 +72,13 @@ def _register_tenant_crud_routes(router: APIRouter, db: LedgerBackend) -> None:
         return {"tenant": tenant}
 
     @router.get("/{tenant_id}/emergency-stop")
-    async def get_tenant_estop(tenant_id: str) -> dict[str, Any]:
+    def get_tenant_estop(tenant_id: str) -> dict[str, Any]:
         return db.get_tenant_emergency_stop(tenant_id)
 
 
 def _register_tenant_estop_routes(router: APIRouter, db: LedgerBackend) -> None:
     @router.post("/{tenant_id}/emergency-stop")
-    async def trigger_tenant_estop(
+    def trigger_tenant_estop(
         tenant_id: str, body: TenantEmergencyStopRequest, request: Request
     ) -> dict[str, Any]:
         actor, actor_role = _actor_identity(request)
@@ -87,7 +87,7 @@ def _register_tenant_estop_routes(router: APIRouter, db: LedgerBackend) -> None:
         )
 
     @router.post("/{tenant_id}/emergency-stop/reset")
-    async def reset_tenant_estop(
+    def reset_tenant_estop(
         tenant_id: str, body: TenantEmergencyStopRequest, request: Request
     ) -> dict[str, Any]:
         _require_admin(request)
@@ -101,7 +101,7 @@ def _register_tenant_outbox_routes(
     router: APIRouter, db: LedgerBackend, live_hub: LiveShiftHub | None
 ) -> None:
     @router.post("/{tenant_id}/advisory-decisions", status_code=201)
-    async def append_decision(
+    def append_decision(
         tenant_id: str, body: TenantDecisionRequest, request: Request
     ) -> dict[str, Any]:
         actor, _ = _actor_identity(request)
@@ -111,12 +111,12 @@ def _register_tenant_outbox_routes(
         return {"decision": row}
 
     @router.get("/{tenant_id}/outbox")
-    async def list_tenant_outbox(tenant_id: str, status: str | None = None) -> dict[str, Any]:
+    def list_tenant_outbox(tenant_id: str, status: str | None = None) -> dict[str, Any]:
         events = db.list_outbox(tenant_id, status=status)
         return {"events": events, "total": len(events)}
 
     @router.post("/{tenant_id}/outbox/drain")
-    async def drain_tenant_outbox(tenant_id: str) -> dict[str, Any]:
+    def drain_tenant_outbox(tenant_id: str) -> dict[str, Any]:
         tick_cursor = [100_000]
 
         def _publish(ev: dict[str, Any]) -> None:
