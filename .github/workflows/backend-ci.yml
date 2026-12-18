@@ -43,3 +43,37 @@ jobs:
         run: uv run python tools/verify_production_gates.py
       - name: Verify golden engine determinism
         run: uv run python tools/verify_engine_golden.py --verify tests/golden/engines-baseline.json
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: qoimatwin
+          POSTGRES_USER: qoima
+          POSTGRES_PASSWORD: qoima_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qoima -d qoimatwin"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run PostgreSQL 16 integration tests
+        env:
+          QOIMA_TEST_DATABASE_URL: postgresql://qoima:qoima_ci_password@127.0.0.1:5432/qoimatwin
+        run: uv run pytest -q -m pg
