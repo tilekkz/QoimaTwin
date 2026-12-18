@@ -63,6 +63,7 @@ def engine_hierarchy_report() -> dict[str, Any]:
     from app.v3.belt_engine import BeltEngine
     from app.v3.coordinator_engine import CoordinatorEngine
     from app.v3.execution import ManualEngine
+    from app.v3.kernel.simulation_kernel import SimulationKernel
     from app.v3.light_flow_belt import FlowBelt
     from app.v3.light_flow_engine import LightFlowEngine
     from app.v3.pallet_cycle_engine import PalletCycleEngine
@@ -71,13 +72,17 @@ def engine_hierarchy_report() -> dict[str, Any]:
     from app.v3.relocation_engine import RelocationEngine
     from app.v3.whole_flow_engine import WholeFlowEngine
 
+    core_composed: tuple[type[object], ...] = (
+        SimulationKernel,
+        LightFlowEngine,
+        ReceiptFlowEngine,
+        WholeFlowEngine,
+        CoordinatorEngine,
+        PalletSharedEngine,
+        RelocationEngine,
+    )
     classes: tuple[tuple[type[object], bool], ...] = (
-        (LightFlowEngine, False),
-        (ReceiptFlowEngine, False),
-        (WholeFlowEngine, False),
-        (CoordinatorEngine, False),
-        (PalletSharedEngine, False),
-        (RelocationEngine, True),
+        *((cls, True) for cls in core_composed),
         (BeltEngine, False),
         (FlowBelt, False),
         (ManualEngine, False),
@@ -92,8 +97,10 @@ def engine_hierarchy_report() -> dict[str, Any]:
         for cls, is_composed in classes
     }
     depths = [mro_depth(cls) for cls, _ in classes]
+    all_core_depth_1 = all(mro_depth(cls) == 1 for cls in core_composed)
     return {
         "max_depth": max(depths),
+        "all_core_engines_depth_1": all_core_depth_1,
         "relocation_engine_depth": mro_depth(RelocationEngine),
         "engines": entries,
     }

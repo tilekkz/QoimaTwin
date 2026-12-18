@@ -237,9 +237,10 @@ def _gate_warehouse_v3_bridge() -> dict[str, Any]:
 def _gate_engine_composition() -> dict[str, Any]:
     report = engine_hierarchy_report()
     passed = (
-        report["relocation_engine_depth"] == 1
+        report["all_core_engines_depth_1"] is True
+        and report["relocation_engine_depth"] == 1
         and report["engines"]["RelocationEngine"]["composition_based"] is True
-        and report["max_depth"] <= 4
+        and report["max_depth"] <= 2
     )
     return {
         "gate": "engine_composition",

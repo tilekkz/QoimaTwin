@@ -10,7 +10,6 @@ from app.v3.coordinator_packing_invariants import check_packing
 from app.v3.coordinator_units_invariants import check_units
 from app.v3.coordinator_units_shipping import check_shipping
 from app.v3.flow_profile_sources import _same_types
-from app.v3.light_flow_engine import LightFlowEngine
 from app.v3.light_flow_models import FlowOperation
 from app.v3.receipt_flow_invariants import check_receipt_world
 from app.v3.relocation_models import RelocationProfile
@@ -209,7 +208,7 @@ def _custody(engine: RelocationEngine, state: RelocationState) -> None:
 
 def check_world(engine: RelocationEngine) -> None:
     check_runtime(engine)
-    LightFlowEngine._check(engine.kernel)
+    engine.kernel.kernel.check_base_world()
     engine._check_shipped_capacity()
     active = {
         s.plan.job.hu_id: s for s in engine.relocations.values() if s.admitted_tick is not None

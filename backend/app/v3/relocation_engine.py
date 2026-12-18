@@ -1,29 +1,25 @@
-"""Opt-in N1 composes with CoordinatorEngine over its calendar, ledger, and worker objects."""
+"""Opt-in N1 composes with CoordinatorEngine via RelocationSubsystem on SimulationKernel."""
 
 from __future__ import annotations
 
-import heapq
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
-from app.v3 import coordinator_observe
 from app.v3 import relocation_invariants as invariants
 from app.v3 import relocation_observe as observe
-from app.v3 import relocation_runtime as runtime
 from app.v3.conveyor_models import ConveyorSource
 from app.v3.coordinator_engine import CoordinatorEngine
 from app.v3.coordinator_models import (
     CoordinatorOutcome,
     CoordinatorProfile,
-    CoordinatorSnapshot,
     StaffViolation,
 )
 from app.v3.coordinator_packing_models import PackingState, UnitContext
 from app.v3.coordinator_state import RoleState
 from app.v3.coordinator_units_state import UnitState
+from app.v3.kernel.protocols import BaseSubsystem
 from app.v3.light_flow_belt import FlowBelt
-from app.v3.light_flow_engine import LightFlowEngine
 from app.v3.light_flow_models import FlowEvent, FlowProfile, FlowSnapshot
-from app.v3.light_flow_state import HumanState, HumanStep, OrderState
+from app.v3.light_flow_state import HumanState, OrderState
 from app.v3.receipt_flow_models import ReceiptFlowProfile, ReceiptPlace
 from app.v3.receipt_flow_state import ReceiptState
 from app.v3.relocation_models import RelocationProfile
@@ -32,105 +28,9 @@ from app.v3.staff_registry_models import WorkerCapability
 from app.v3.stock_claims import StockClaim
 from app.v3.stock_ledger import StockLedger
 from app.v3.stock_models import StockDelta, StockOwner
+from app.v3.subsystems.relocation import RelocationSubsystem
 from app.v3.whole_flow_models import WholeHUPort
 from app.v3.whole_flow_state import WholeState
-
-
-class _RelocationExtension:
-    """Lifecycle extension binding RelocationEngine behavior to a CoordinatorEngine kernel."""
-
-    def __init__(self, owner: RelocationEngine) -> None:
-        self._owner = owner
-
-    def on_initial_calendar(self, engine: CoordinatorEngine) -> None:
-        for key, state in self._owner.relocations.items():
-            heapq.heappush(engine.pending, (state.plan.job.arrival_tick, "relocation_arrival", key))
-
-    def on_calendar_event(self, engine: CoordinatorEngine, kind: str, key: str) -> bool:
-        if kind != "relocation_arrival":
-            return False
-        state = self._owner.relocations[key]
-        state.status = "waiting"
-        self._owner._relocation_event("relocation_arrived", state)
-        return True
-
-    def on_before_finish_due(self, engine: CoordinatorEngine) -> None:
-        invariants.check_runtime(self._owner, due=True)
-
-    def on_dispatch_external(self, engine: CoordinatorEngine) -> None:
-        invariants.check_authority(self._owner)
-        runtime.dispatch(self._owner)
-
-    def is_place_free(self, engine: CoordinatorEngine, owner_id: str) -> bool:
-        return "relocation:place:" + owner_id not in engine.leases
-
-    def on_human_effect(self, engine: CoordinatorEngine, order_id: str, kind: str) -> bool:
-        if order_id not in self._owner.relocations:
-            return False
-        runtime.completed(self._owner, self._owner.relocations[order_id], kind)
-        return True
-
-    def on_zero_step_done(
-        self, engine: CoordinatorEngine, worker: HumanState, step: HumanStep
-    ) -> bool:
-        if worker.order_id not in self._owner.relocations:
-            return False
-        runtime.completed(self._owner, self._owner.relocations[str(worker.order_id)], step.kind)
-        return True
-
-    def on_task_finished(self, engine: CoordinatorEngine, worker: HumanState) -> bool:
-        if worker.task != "relocation":
-            return False
-        runtime.finish(self._owner, worker)
-        return True
-
-    def on_emit(
-        self,
-        engine: CoordinatorEngine,
-        kind: str,
-        order_id: str,
-        *,
-        worker: HumanState | None = None,
-        delta: StockDelta | None = None,
-    ) -> bool:
-        if order_id not in self._owner.relocations:
-            return False
-        self._owner._relocation_event(
-            kind, self._owner.relocations[order_id], worker=worker, delta=delta
-        )
-        return True
-
-    def is_complete(self, engine: CoordinatorEngine) -> bool:
-        return all(s.returned_tick is not None for s in self._owner.relocations.values())
-
-    def on_settled_observation(self, engine: CoordinatorEngine) -> bool:
-        if not self._owner.relocations:
-            return False
-        if (
-            engine.business_tick is None
-            and coordinator_observe.business_complete(engine)
-            and all(s.placed_tick is not None for s in self._owner.relocations.values())
-        ):
-            engine.business_tick = engine.tick
-        idle = coordinator_observe.resources_idle(engine)
-        if idle and not engine.was_idle:
-            engine.resource_tick = engine.tick
-        elif not idle:
-            engine.resource_tick = None
-        engine.was_idle = idle
-        LightFlowEngine._settled_observation(engine)
-        return True
-
-    def on_observe(
-        self, engine: CoordinatorEngine, base: CoordinatorSnapshot
-    ) -> CoordinatorSnapshot:
-        return observe.snapshot(self._owner, base) if self._owner.relocations else base
-
-    def on_check(self, engine: CoordinatorEngine) -> bool:
-        if not self._owner.relocations:
-            return False
-        invariants.check_world(self._owner)
-        return True
 
 
 class RelocationEngine:
@@ -142,6 +42,7 @@ class RelocationEngine:
         conveyor: ConveyorSource,
         *,
         on_tick_settled: Callable[[FlowSnapshot, int], None] | None = None,
+        extra_subsystems: Sequence[BaseSubsystem] = (),
     ) -> None:
         plans = plan_relocations(profile)
         self.relocation_profile = profile
@@ -149,11 +50,12 @@ class RelocationEngine:
         self.plan_authority = repr(plans)
         self.relocations = {p.job.job_id: observe.RelocationState(p) for p in plans}
         self.derived_sources: dict[str, str] = {}
+        self.relocation_subsystem = RelocationSubsystem(self)
         self.kernel = CoordinatorEngine(
             profile.coordinator,
             conveyor,
             on_tick_settled=on_tick_settled,
-            extension=_RelocationExtension(self),
+            extra_subsystems=(self.relocation_subsystem, *extra_subsystems),
         )
         self.kernel.whole_places.update((p.target.owner_id, p.target) for p in plans)
 
