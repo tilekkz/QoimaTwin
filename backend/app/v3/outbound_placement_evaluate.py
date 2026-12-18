@@ -57,6 +57,17 @@ def evaluate_source_candidate(
         return PlacementEvaluation(
             candidate, hu, None, "not_evaluable", ("NO_AFFECTED_ORIGINAL_OFFER",), None
         )
+    if candidate.customer is not None and candidate.customer.cycle_count > 1:
+        sku_offers = sum(1 for r in stock.allocations if r.offer.sku_id == hu.sku_id)
+        if candidate.customer.cycle_count > sku_offers:
+            return PlacementEvaluation(
+                candidate,
+                hu,
+                offer,
+                "not_evaluable",
+                ("CYCLE_COUNT_EXCEEDS_FORECAST_OFFERS",),
+                None,
+            )
     try:
         graph, facts = customer_source_facts(bundle, source, choices, candidate, hu, offer)
         cost = price_candidate(graph, facts)

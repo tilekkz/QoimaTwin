@@ -37,9 +37,17 @@ def _actor(value: object) -> PlacementActor:
 def _customer(value: object) -> PlacementCustomer | None:
     if value is None:
         return None
-    row = object_fields(
-        value, "offer_id port_id buffer_choice pickup_ticks place_ticks service_ticks"
-    )
+    base_keys = "offer_id port_id buffer_choice pickup_ticks place_ticks service_ticks"
+    if type(value) is dict and "cycle_count" in value:
+        row = object_fields(value, base_keys + " cycle_count")
+        cycle_count = row["cycle_count"]
+        require(
+            type(cycle_count) is int and 2 <= cycle_count <= 10_000,
+            "Explicit cycle_count must be an integer >= 2",
+        )
+    else:
+        row = object_fields(value, base_keys)
+        cycle_count = 1
     return PlacementCustomer(
         text(row["offer_id"]),
         text(row["port_id"]),
@@ -47,6 +55,7 @@ def _customer(value: object) -> PlacementCustomer | None:
         row["pickup_ticks"],
         row["place_ticks"],
         row["service_ticks"],
+        cycle_count,
     )
 
 

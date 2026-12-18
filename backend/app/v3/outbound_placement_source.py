@@ -129,5 +129,6 @@ def customer_source_facts(
         choices.min_width_m,
         choices.min_height_m,
         choices.path_clearance_m,
+        customer.cycle_count,
     )
     return graph, facts

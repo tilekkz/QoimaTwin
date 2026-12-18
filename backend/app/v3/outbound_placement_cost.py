@@ -72,6 +72,10 @@ def price_candidate(graph: DirectedGraph, facts: PlacementCostFacts) -> Placemen
     exact(facts.min_width_m, positive=True)
     exact(facts.min_height_m, positive=True)
     exact(facts.path_clearance_m)
+    require(
+        type(facts.cycle_count) is int and 1 <= facts.cycle_count <= 10_000,
+        "Valid cycle_count required",
+    )
     relocation = _relocation(graph, facts)
     baseline, adapted = (
         _customer(graph, facts, node) for node in (facts.source_node, facts.target_node)
@@ -79,6 +83,7 @@ def price_candidate(graph: DirectedGraph, facts: PlacementCostFacts) -> Placemen
     transfer, before, after = (
         sum(op.ticks for op in rows) for rows in (relocation, baseline, adapted)
     )
+    gross = (before - after) * facts.cycle_count
     return PlacementCost(
         relocation,
         baseline,
@@ -86,6 +91,6 @@ def price_candidate(graph: DirectedGraph, facts: PlacementCostFacts) -> Placemen
         transfer,
         before,
         after,
-        before - after,
-        before - after - transfer,
+        gross,
+        gross - transfer,
     )

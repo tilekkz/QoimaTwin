@@ -29,6 +29,7 @@ class PlacementCustomer:
     pickup_ticks: int
     place_ticks: int
     service_ticks: int
+    cycle_count: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,7 @@ class PlacementCostFacts:
     min_width_m: Fraction
     min_height_m: Fraction
     path_clearance_m: Fraction
+    cycle_count: int = 1
 
 
 @dataclass(frozen=True, slots=True)

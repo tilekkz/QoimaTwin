@@ -48,6 +48,10 @@ def validate_candidate(candidate: PlacementCandidate) -> None:
         text(customer.port_id)
         for duration in (customer.pickup_ticks, customer.place_ticks, customer.service_ticks):
             positive_tick(duration)
+        require(
+            type(customer.cycle_count) is int and 1 <= customer.cycle_count <= 10_000,
+            "Valid customer cycle_count required",
+        )
         buffer_choice(customer)
 
 

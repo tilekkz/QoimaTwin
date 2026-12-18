@@ -9,6 +9,7 @@ from app.v3.outbound_placement_models import (
     SELECTION_POLICY,
     VERSION,
     N1PlacementDecision,
+    PlacementCustomer,
 )
 
 
@@ -17,6 +18,18 @@ def record(value: Any) -> Any:
         return [value.numerator, value.denominator]
     if type(value) is bytes:
         return value.decode("utf-8")
+    if type(value) is PlacementCustomer:
+        out: dict[str, Any] = {
+            "offer_id": value.offer_id,
+            "port_id": value.port_id,
+            "buffer_choice": value.buffer_choice.decode("utf-8"),
+            "pickup_ticks": value.pickup_ticks,
+            "place_ticks": value.place_ticks,
+            "service_ticks": value.service_ticks,
+        }
+        if value.cycle_count > 1:
+            out["cycle_count"] = value.cycle_count
+        return out
     if is_dataclass(value) and not isinstance(value, type):
         return {f.name: record(getattr(value, f.name)) for f in fields(value)}
     if type(value) is tuple:
