@@ -76,7 +76,7 @@ def _parse_sse(raw: str) -> list[dict[str, Any]]:
 
 def test_live_sse_checkpoint_events_reconnect_and_rbac(tmp_path: Path, contracts_dir: Path) -> None:
     cfg = AuthConfig(
-        secret="stage3-live-secret",
+        secret="stage3-live-secret-at-least-32-bytes!!",
         static_tokens={
             "viewer-tok": AuthUser("v1", ROLE_VIEWER),
             "op-tok": AuthUser("o1", ROLE_OPERATOR),

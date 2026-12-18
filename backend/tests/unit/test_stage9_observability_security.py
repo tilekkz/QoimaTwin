@@ -23,7 +23,7 @@ from app.api.security import SecuritySettings
 
 def _build_secured_client(tmp_path: Path, *, rpm: int = 120, max_body: int = 2048) -> TestClient:
     auth = AuthConfig(
-        secret="stage9-hardening-secret",
+        secret="stage9-hardening-secret-32-bytes-minimum!",
         users={
             "viewer": UserCredential("viewer", ROLE_VIEWER, hash_password("vp1")),
             "operator": UserCredential("operator", ROLE_OPERATOR, hash_password("op1")),

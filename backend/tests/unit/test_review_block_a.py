@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import create_app
+from app.api.auth import ROLE_ADMIN, AuthConfig, UserCredential, hash_password, verify_token
 from app.v3.control_commands import attach_control_routes
 
 
@@ -149,3 +151,41 @@ def test_fix2_estop_is_idempotent_on_repeat_call(tmp_path: Path) -> None:
     assert second_body["triggered_at"] == first_body["triggered_at"]
     assert second_body["reason"] == "first_trip"
     assert client.get("/api/v3/control/audit").json()["total"] == 1
+
+
+def test_fix3_auth_config_rejects_placeholder_and_short_secrets() -> None:
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    users = {"admin": UserCredential("admin", ROLE_ADMIN, hash_password("admin-pw"))}
+    for bad_secret in (
+        "change-me-in-production-32bytes",
+        "change-me-in-production",
+        "too-short-secret",
+        "changeme",
+    ):
+        with pytest.raises(ValueError):
+            AuthConfig(secret=bad_secret, users=users)
+
+    strong_cfg = AuthConfig(secret="a-strong-production-secret-at-least-32-bytes!", users=users)
+    payload_bytes = json.dumps(
+        {
+            "sub": "admin",
+            "role": ROLE_ADMIN,
+            "jti": "forged-01",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 3600,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    enc_payload = base64.urlsafe_b64encode(payload_bytes).rstrip(b"=").decode("ascii")
+    forged_sig = hmac.new(
+        b"change-me-in-production-32bytes", enc_payload.encode("ascii"), hashlib.sha256
+    ).digest()
+    enc_sig = base64.urlsafe_b64encode(forged_sig).rstrip(b"=").decode("ascii")
+    forged_token = f"{enc_payload}.{enc_sig}"
+    assert verify_token(strong_cfg, forged_token) is None

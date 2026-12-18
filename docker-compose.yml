@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: ${QOIMA_PG_DB:-qoimatwin}
       POSTGRES_USER: ${QOIMA_PG_USER:-qoima}
-      POSTGRES_PASSWORD: ${QOIMA_PG_PASSWORD:-qoima-secret}
+      POSTGRES_PASSWORD: ${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./backend/migrations/postgres:/docker-entrypoint-initdb.d:ro
@@ -26,9 +26,9 @@ services:
       - "8000:8000"
     environment:
       QOIMA_STORE_ROOT: /var/lib/qoima
-      QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:qoima-secret@postgres:5432/qoimatwin}
+      QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
       QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
-      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:-change-me-in-production-32bytes}"
+      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}"
       QOIMA_AUTH_USERS: "${QOIMA_AUTH_USERS:-}"
       QOIMA_RATE_LIMIT_RPM: "${QOIMA_RATE_LIMIT_RPM:-600}"
     volumes:

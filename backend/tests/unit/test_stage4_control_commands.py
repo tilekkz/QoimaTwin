@@ -19,7 +19,7 @@ from app.api.auth import (
 
 def _auth_config() -> AuthConfig:
     return AuthConfig(
-        secret="stage4-control-secret",
+        secret="stage4-control-secret-at-least-32-bytes!",
         users={
             "viewer": UserCredential(
                 username="viewer",

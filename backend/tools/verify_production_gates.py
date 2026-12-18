@@ -291,7 +291,7 @@ def _gate_observability_security() -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         auth = AuthConfig(
-            secret="gate-stage9-secret",
+            secret="gate-stage9-secret-32-bytes-minimum!!",
             users={
                 "op": UserCredential("op", ROLE_OPERATOR, hash_password("op-pass")),
                 "adm": UserCredential("adm", ROLE_ADMIN, hash_password("adm-pass")),

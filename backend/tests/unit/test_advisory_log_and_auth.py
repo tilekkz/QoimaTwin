@@ -73,7 +73,7 @@ def _decision_payload(
 
 def _auth_config() -> AuthConfig:
     return AuthConfig(
-        secret="test-secret-key-for-n4",
+        secret="test-secret-key-for-n4-at-least-32-bytes!",
         users={
             "viewer1": UserCredential("viewer1", ROLE_VIEWER, hash_password("pass-viewer")),
             "op1": UserCredential("op1", ROLE_OPERATOR, hash_password("pass-op")),

@@ -117,7 +117,7 @@ def test_vllm_remote_degrades_honestly_and_blocks_hallucination_or_secret(
 
 def test_copilot_whatif_alerts_conformal_rag_and_rbac(tmp_path: Path) -> None:
     auth = AuthConfig(
-        secret="stage8-test-secret",
+        secret="stage8-test-secret-at-least-32-bytes!!",
         users={
             "viewer": UserCredential("viewer", ROLE_VIEWER, hash_password("vp1")),
             "operator": UserCredential("operator", ROLE_OPERATOR, hash_password("op1")),

@@ -63,7 +63,7 @@ def test_db_immutability_triggers_and_outbox_retry(tmp_path: Path) -> None:
 
 def test_multi_warehouse_tenant_isolation_rbac_and_sse(tmp_path: Path) -> None:
     auth = AuthConfig(
-        secret="stage11-tenant-secret",
+        secret="stage11-tenant-secret-32-bytes-minimum!!",
         users={
             "op": UserCredential("op", ROLE_OPERATOR, hash_password("op-pw")),
             "adm": UserCredential("adm", ROLE_ADMIN, hash_password("adm-pw")),

@@ -27,9 +27,24 @@ ROLE_VIEWER: Final[str] = "наблюдатель"
 ROLE_OPERATOR: Final[str] = "оператор"
 ROLE_ADMIN: Final[str] = "администратор"
 VALID_ROLES: Final[frozenset[str]] = frozenset({ROLE_VIEWER, ROLE_OPERATOR, ROLE_ADMIN})
+_WEAK_SECRET_LITERALS: Final[frozenset[str]] = frozenset(
+    {"changeme", "secret", "default", "replace-me"}
+)
+_MIN_SECRET_BYTES: Final[int] = 32
 PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
     {"/health", "/api/health", "/health/live", "/health/ready", "/metrics", "/api/v3/auth/login"}
 )
+
+
+def _validate_secret(secret: str) -> None:
+    stripped = secret.strip()
+    if not stripped:
+        raise ValueError("AuthConfig secret must be non-empty")
+    lowered = stripped.lower()
+    if lowered.startswith("change-me") or lowered in _WEAK_SECRET_LITERALS:
+        raise ValueError("AuthConfig secret cannot use a placeholder or default value")
+    if len(secret.encode("utf-8")) < _MIN_SECRET_BYTES:
+        raise ValueError(f"AuthConfig secret must be at least {_MIN_SECRET_BYTES} bytes")
 
 
 class LoginRequest(FrozenModel):
@@ -89,8 +104,7 @@ class AuthConfig:
     token_ttl_s: int = 8 * 3600
 
     def __post_init__(self) -> None:
-        if not self.secret:
-            raise ValueError("AuthConfig secret must be non-empty")
+        _validate_secret(self.secret)
         if self.token_ttl_s <= 0:
             raise ValueError("AuthConfig token_ttl_s must be positive")
         for username, cred in self.users.items():

@@ -37,7 +37,7 @@ from app.v3.slotting_planner import (
 
 def _auth_config() -> AuthConfig:
     return AuthConfig(
-        secret="stage35-secret",
+        secret="stage35-secret-at-least-32-bytes-minimum",
         users={
             "viewer": UserCredential(
                 username="viewer",
