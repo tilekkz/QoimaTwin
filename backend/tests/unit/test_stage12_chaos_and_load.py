@@ -211,4 +211,5 @@ def test_concurrent_vda5050_multi_amr_dispatch_and_global_estop(tmp_path: Path) 
     assert client.get(f"/api/v3/control/commands/{cmd_ids['AMR-C']}").json()["status"] == "aborted"
 
     robots = client.get("/api/v3/integrations/fleet/robots").json()["robots"]
-    assert all(r["state"]["safety_state"]["e_stop"] == "MANUAL" for r in robots)
+    assert all(r["state"]["paused"] is True and r["state"]["driving"] is False for r in robots)
+    assert all(r["state"]["orderId"] == "" for r in robots)

@@ -104,15 +104,15 @@ def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path)
     assert client.get(f"/api/v3/control/commands/{cmd_id}").json()["status"] == "dispatched"
 
     step1 = client.post("/api/v3/integrations/fleet/robots/AMR-01/step", json={"steps": 1}).json()
-    assert step1["state"]["last_node_id"] == "AISLE-01"
+    assert step1["state"]["lastNodeId"] == "AISLE-01"
     assert step1["state"]["driving"] is True
 
     step2 = client.post("/api/v3/integrations/fleet/robots/AMR-01/step", json={"steps": 1}).json()
-    assert step2["state"]["last_node_id"] == "FAST-02"
-    assert step2["state"]["order_completed"] is True
+    assert step2["state"]["lastNodeId"] == "FAST-02"
+    assert step2["state"]["orderCompleted"] is True
     assert client.get(f"/api/v3/control/commands/{cmd_id}").json()["status"] == "completed"
 
-    # Fleet E-STOP sets N-6 E-STOP AND halts robot safety_state=MANUAL.
+    # Fleet E-STOP sets N-6 E-STOP AND sends standard VDA 5050 startPause + cancelOrder.
     estop = client.post(
         "/api/v3/integrations/fleet/emergency-stop",
         json={"reason": "operator_aisle_incursion"},
@@ -120,5 +120,7 @@ def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path)
     assert estop.status_code == 200
     assert "QoimaRobotics/AMR-01" in estop.json()["halted_robots"]
     robots = client.get("/api/v3/integrations/fleet/robots").json()["robots"]
-    assert robots[0]["state"]["safety_state"]["e_stop"] == "MANUAL"
+    assert robots[0]["state"]["paused"] is True
+    assert robots[0]["state"]["driving"] is False
+    assert robots[0]["state"]["orderId"] == ""
     assert client.get("/api/v3/control/emergency-stop").json()["active"] is True

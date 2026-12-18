@@ -126,7 +126,7 @@ def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -
         if emulator is None:
             raise InvalidInputError(f"Unknown emulated robot {key!r}")
         state = emulator.step(cfg.steps)
-        return {"state": state.model_dump(mode="json")}
+        return {"state": state.model_dump(mode="json", by_alias=True)}
 
     @router.post("/fleet/emergency-stop")
     async def fleet_emergency_stop(

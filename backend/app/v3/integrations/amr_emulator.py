@@ -67,11 +67,7 @@ class EmulatedAmrRobot:
         action_msg = Vda5050InstantAction.model_validate(payload)
         with self._lock:
             for act in action_msg.actions:
-                if act.action_type == "emergencyStop":
-                    self._e_stop = "MANUAL"
-                    self._paused = True
-                    self._driving = False
-                elif act.action_type == "cancelOrder":
+                if act.action_type == "cancelOrder":
                     self._remaining_nodes.clear()
                     self._order_id = ""
                     self._driving = False
@@ -128,7 +124,7 @@ class EmulatedAmrRobot:
             )
         self.bus.publish(
             vda_topic(self.manufacturer, self.serial_number, "state"),
-            state.model_dump(mode="json"),
+            state.model_dump(mode="json", by_alias=True),
         )
         return state
 

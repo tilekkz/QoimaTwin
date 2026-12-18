@@ -47,15 +47,17 @@ def test_fix1_control_estop_halts_emulated_robots(tmp_path: Path) -> None:
 
     history = app.state.integrations.mqtt_bus.history("uagv/v2/QoimaRobotics/AMR-E1/instantActions")
     assert history, "Expected stop instantAction published for AMR-E1"
-    action_types = [act["action_type"] for act in history[-1][1]["actions"]]
-    assert "emergencyStop" in action_types or "startPause" in action_types
+    action_types = [act["actionType"] for act in history[-1][1]["actions"]]
+    assert "startPause" in action_types and "cancelOrder" in action_types
 
     estop_state = client.get("/api/v3/control/emergency-stop")
     assert estop_state.status_code == 200
     assert estop_state.json()["active"] is True
 
     robots = client.get("/api/v3/integrations/fleet/robots").json()["robots"]
-    assert robots[0]["state"]["safety_state"]["e_stop"] == "MANUAL"
+    assert robots[0]["state"]["paused"] is True
+    assert robots[0]["state"]["driving"] is False
+    assert robots[0]["state"]["orderId"] == ""
 
 
 def test_fix1_control_estop_without_fleet_adapter(tmp_path: Path) -> None:

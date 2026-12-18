@@ -418,16 +418,15 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
         estop_res = client.post(
             "/api/v3/integrations/fleet/emergency-stop", json={"reason": "gate-halt"}
         ).json()
-        robot_estop = client.get("/api/v3/integrations/fleet/robots").json()["robots"][0]["state"][
-            "safety_state"
-        ]["e_stop"]
+        robot_state = client.get("/api/v3/integrations/fleet/robots").json()["robots"][0]["state"]
+        robot_paused = robot_state["paused"] is True and robot_state["driving"] is False
         passed = (
             bad_sig
             and ok_wms
             and d_ok
             and done_status == "completed"
             and estop_res["halted_robots"]
-            and robot_estop == "MANUAL"
+            and robot_paused
         )
     return {
         "gate": "wms_webhooks_and_vda5050_fleet",
@@ -436,7 +435,7 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
             "bad_signature_401": bad_sig,
             "signed_wms_ok": ok_wms,
             "vda5050_completed": done_status == "completed",
-            "fleet_estop_manual": robot_estop == "MANUAL",
+            "fleet_estop_paused": robot_paused,
         },
     }
 

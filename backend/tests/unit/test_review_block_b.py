@@ -240,3 +240,115 @@ def test_fix8_postgres_ledger_backend_contract(
     assert db.list_outbox(tid, status="pending") == []
     if shared is not None:
         shared.close()
+
+
+def test_fix9_vda5050_camel_case_json_snapshot_and_standard_stop_actions() -> None:
+    from app.v3.integrations.vda5050 import (
+        InMemoryMqttBus,
+        Vda5050Action,
+        Vda5050Edge,
+        Vda5050FleetAdapter,
+        Vda5050Node,
+        Vda5050Order,
+    )
+
+    order = Vda5050Order(
+        header_id=1,
+        timestamp="2026-12-19T00:00:00+00:00",
+        manufacturer="QoimaRobotics",
+        serial_number="AMR-01",
+        order_id="ord-1",
+        order_update_id=0,
+        nodes=(
+            Vda5050Node(
+                node_id="N1",
+                sequence_id=0,
+                actions=(Vda5050Action(action_type="pick", action_id="a1"),),
+            ),
+            Vda5050Node(node_id="N2", sequence_id=2),
+        ),
+        edges=(
+            Vda5050Edge(
+                edge_id="e1",
+                sequence_id=1,
+                start_node_id="N1",
+                end_node_id="N2",
+            ),
+        ),
+    )
+    dumped = order.model_dump(mode="json", by_alias=True)
+    assert set(dumped.keys()) == {
+        "headerId",
+        "timestamp",
+        "version",
+        "manufacturer",
+        "serialNumber",
+        "orderId",
+        "orderUpdateId",
+        "nodes",
+        "edges",
+    }
+    assert set(dumped["nodes"][0].keys()) == {"nodeId", "sequenceId", "released", "actions"}
+    assert set(dumped["nodes"][0]["actions"][0].keys()) == {
+        "actionType",
+        "actionId",
+        "blockingType",
+        "actionParameters",
+    }
+    assert set(dumped["edges"][0].keys()) == {
+        "edgeId",
+        "sequenceId",
+        "startNodeId",
+        "endNodeId",
+        "released",
+    }
+
+    bus = InMemoryMqttBus()
+    adapter = Vda5050FleetAdapter(bus)
+    adapter.register_robot("QoimaRobotics", "AMR-01")
+    halted, failed = adapter.halt_all_robots(reason="corridor_stop")
+    assert halted == ["QoimaRobotics/AMR-01"] and failed == []
+    history = bus.history("uagv/v2/QoimaRobotics/AMR-01/instantActions")
+    assert len(history) == 1
+    msg = history[0][1]
+    assert "headerId" in msg and "serialNumber" in msg
+    actions = msg["actions"]
+    types = [a["actionType"] for a in actions]
+    assert "emergencyStop" not in types
+    assert "startPause" in types and "cancelOrder" in types
+    assert all(a["blockingType"] == "HARD" for a in actions)
+    pause_action = next(a for a in actions if a["actionType"] == "startPause")
+    assert pause_action["actionParameters"] == [{"key": "reason", "value": "corridor_stop"}]
+
+
+def test_fix9_header_id_isolated_per_robot_topic_and_thread_safe() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.v3.integrations.vda5050 import InMemoryMqttBus, Vda5050FleetAdapter
+
+    bus = InMemoryMqttBus()
+    adapter = Vda5050FleetAdapter(bus)
+    adapter.register_robot("QoimaRobotics", "AMR-A")
+    adapter.register_robot("QoimaRobotics", "AMR-B")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(adapter.halt_all_robots, reason="r1")
+        f2 = pool.submit(adapter.halt_all_robots, reason="r2")
+        f1.result()
+        f2.result()
+
+    a_msgs = [p["headerId"] for _, p in bus.history("uagv/v2/QoimaRobotics/AMR-A/instantActions")]
+    b_msgs = [p["headerId"] for _, p in bus.history("uagv/v2/QoimaRobotics/AMR-B/instantActions")]
+    assert sorted(a_msgs) == [1, 2]
+    assert sorted(b_msgs) == [1, 2]
+
+
+def test_fix9_mqtt_bus_history_bounded_by_deque() -> None:
+    from app.v3.integrations.vda5050 import InMemoryMqttBus
+
+    bus = InMemoryMqttBus(max_history=5)
+    for idx in range(12):
+        bus.publish("uagv/v2/m/r/state", {"seq": idx})
+    hist = bus.history()
+    assert len(hist) == 5
+    assert [p["seq"] for _, p in hist] == [7, 8, 9, 10, 11]
