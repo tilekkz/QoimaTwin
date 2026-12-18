@@ -29,12 +29,15 @@ from app.v3.ai import attach_ai_routes
 from app.v3.api_manual import attach_manual_routes
 from app.v3.control_commands import attach_control_routes
 from app.v3.control_gate import attach_control_gate_routes
+from app.v3.integrations import attach_integration_routes
 from app.v3.live_stream import attach_live_stream_routes
 from app.v3.registration import attach_v3_routes
 from app.warehouse_builder.api import attach_warehouse_routes
 
 
-def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> tuple[Any, Any]:
+def _attach_platform_routes(
+    app: FastAPI, store: ArtifactStore, *, wms_secret: str | None = None
+) -> tuple[Any, Any]:
     attach_warehouse_routes(app, store.root / "warehouses")
     attach_advisory_log_routes(app, store.root / "advisory-log")
     live_hub = attach_live_stream_routes(app)
@@ -45,6 +48,13 @@ def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> tuple[Any, An
         store_root=store.root / "ai",
         live_hub=live_hub,
         control_store=control_store,
+    )
+    attach_integration_routes(
+        app,
+        store_root=store.root / "integrations",
+        live_hub=live_hub,
+        control_store=control_store,
+        wms_secret=wms_secret,
     )
     return live_hub, control_store
 
@@ -57,6 +67,7 @@ def create_app(
     v3_inputs: Path | None = None,
     auth: AuthConfig | None = None,
     security: SecuritySettings | None = None,
+    wms_secret: str | None = None,
 ) -> FastAPI:
     store = ArtifactStore(store_root or repository_root() / "backend" / "artifacts" / "api")
     context = ApiContext.create(store, contracts_dir or default_contracts_dir())
@@ -78,7 +89,13 @@ def create_app(
 
     app = FastAPI(title="QoimaTwin V3 Backend API", lifespan=lifespan)
     _wire_app_routes_and_middlewares(
-        app, store, context, v3_inputs=v3_inputs, auth=auth, security=security
+        app,
+        store,
+        context,
+        v3_inputs=v3_inputs,
+        auth=auth,
+        security=security,
+        wms_secret=wms_secret,
     )
     return app
 
@@ -91,6 +108,7 @@ def _wire_app_routes_and_middlewares(
     v3_inputs: Path | None,
     auth: AuthConfig | None,
     security: SecuritySettings | None,
+    wms_secret: str | None = None,
 ) -> None:
     effective_auth = (
         auth
@@ -108,7 +126,7 @@ def _wire_app_routes_and_middlewares(
     attach_v3_routes(app, v3_inputs)
     attach_manual_routes(app, context, v3_inputs)
     _attach_flow_routes(app, context, v3_inputs)
-    live_hub, control_store = _attach_platform_routes(app, store)
+    live_hub, control_store = _attach_platform_routes(app, store, wms_secret=wms_secret)
     register_observability_routes(
         app, metrics=metrics, store_root=store.root, control_store=control_store, live_hub=live_hub
     )

@@ -203,6 +203,54 @@ class LiveShiftHub:
             if session is not None:
                 session.subscribers.pop(sub_id, None)
 
+    def append_external_event(
+        self,
+        session_id: str,
+        *,
+        source_kind: Literal["simulation", "wms"] = "wms",
+        kind: str,
+        tick: int,
+        actor_id: str | None = None,
+        order_id: str | None = None,
+        operation: dict[str, Any] | None = None,
+        belt_event: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Auto-create session if missing and atomically append a monotonic live event."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                session = _SessionState(
+                    session_id=session_id,
+                    source_kind=source_kind,
+                    checkpoint={"tick": 0, "workers": [], "carts": []},
+                )
+                self._sessions[session_id] = session
+            next_seq = len(session.events)
+            last_tick = session.events[-1]["tick"] if session.events else session.checkpoint["tick"]
+            clean = _validate_event(
+                {
+                    "seq": next_seq,
+                    "tick": max(int(last_tick), int(tick)),
+                    "kind": kind,
+                    "actor_id": actor_id,
+                    "order_id": order_id,
+                    "operation": operation,
+                    "belt_event": belt_event,
+                },
+                next_seq,
+                int(last_tick),
+            )
+            session.events.append(clean)
+            subscribers = list(session.subscribers.values())
+        for loop, queue in subscribers:
+            loop.call_soon_threadsafe(queue.put_nowait, dict(clean))
+        return {
+            "session_id": session_id,
+            "seq": next_seq,
+            "tick": clean["tick"],
+            "event_count": next_seq + 1,
+        }
+
 
 def _resolve_start_seq(from_seq: int | None, last_event_id: str | None) -> int:
     if from_seq is not None:

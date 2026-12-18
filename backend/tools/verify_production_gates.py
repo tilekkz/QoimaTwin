@@ -361,6 +361,86 @@ def _gate_observability_security() -> dict[str, Any]:
     }
 
 
+def _gate_wms_vda5050_fleet() -> dict[str, Any]:
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+    from app.v3.integrations.wms_webhooks import sign_wms_payload
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        secret = "gate-wms-secret"
+        app = create_app(store_root=Path(tmp_dir) / "store", wms_secret=secret)
+        client = TestClient(app)
+        body = json.dumps(
+            {
+                "event_id": "wms-g-1",
+                "session_id": "wms-gate",
+                "event_type": "pick_completed",
+                "tick": 100,
+            }
+        ).encode("utf-8")
+        bad_sig = client.post("/api/v3/integrations/wms/events", content=body).status_code == 401
+        ts = int(time.time())
+        headers = {
+            "X-WMS-Timestamp": str(ts),
+            "X-WMS-Signature": sign_wms_payload(secret, ts, body),
+        }
+        ok_wms = (
+            client.post(
+                "/api/v3/integrations/wms/events", content=body, headers=headers
+            ).status_code
+            == 200
+        )
+        client.post("/api/v3/integrations/fleet/robots", json={"serial_number": "AMR-G1"})
+        cmd = client.post(
+            "/api/v3/control/commands",
+            json={
+                "command_type": "relocate_hu",
+                "hu_id": "HU-G1",
+                "from_slot_id": "A1",
+                "to_slot_id": "B2",
+                "actor_id": "AMR-G1",
+            },
+        ).json()["command"]
+        cmd_id = cmd["command_id"]
+        client.post(f"/api/v3/control/commands/{cmd_id}/confirm", json={"reason": "gate"})
+        d_ok = (
+            client.post(
+                "/api/v3/integrations/fleet/dispatch",
+                json={"command_id": cmd_id, "serial_number": "AMR-G1"},
+            ).status_code
+            == 200
+        )
+        client.post("/api/v3/integrations/fleet/robots/AMR-G1/step", json={"steps": 2})
+        done_status = client.get(f"/api/v3/control/commands/{cmd_id}").json()["status"]
+        estop_res = client.post(
+            "/api/v3/integrations/fleet/emergency-stop", json={"reason": "gate-halt"}
+        ).json()
+        robot_estop = client.get("/api/v3/integrations/fleet/robots").json()["robots"][0]["state"][
+            "safety_state"
+        ]["e_stop"]
+        passed = (
+            bad_sig
+            and ok_wms
+            and d_ok
+            and done_status == "completed"
+            and estop_res["halted_robots"]
+            and robot_estop == "MANUAL"
+        )
+    return {
+        "gate": "wms_webhooks_and_vda5050_fleet",
+        "passed": bool(passed),
+        "detail": {
+            "bad_signature_401": bad_sig,
+            "signed_wms_ok": ok_wms,
+            "vda5050_completed": done_status == "completed",
+            "fleet_estop_manual": robot_estop == "MANUAL",
+        },
+    }
+
+
 def run_all_gates() -> dict[str, Any]:
     """Run all production verification gates and return structured result."""
     gates = [
@@ -372,6 +452,7 @@ def run_all_gates() -> dict[str, Any]:
         _gate_v2_removed(),
         _gate_ai_evals(),
         _gate_observability_security(),
+        _gate_wms_vda5050_fleet(),
     ]
     return {
         "passed": all(g["passed"] for g in gates),
