@@ -1,0 +1,72 @@
+name: contract-ci
+
+on:
+  push:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "contracts/**"
+      - "tools/**"
+      - ".github/workflows/contract-ci.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "contracts/**"
+      - "tools/**"
+      - ".github/workflows/contract-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  contract-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend environment
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Validate V2 & V3 contract schemas
+        working-directory: backend
+        run: uv run python -m app.cli validate-contracts
+
+      - name: Generate fresh V3 coordinator run from backend
+        working-directory: backend
+        run: |
+          uv run python -m app.cli v3 simulate-coordinator \
+            --profile docs/proposals/adaptive-v3/coordinator-profile.example.json \
+            --out "$RUNNER_TEMP/coordinator-run"
+          test -f "$RUNNER_TEMP/coordinator-run/run/manifest.json"
+
+      - name: Verify generated run and warehouse API against V3 schemas
+        working-directory: backend
+        run: |
+          uv run python tools/verify_v3_contract_run.py \
+            --run-dir "$RUNNER_TEMP/coordinator-run/run"
+
+      - name: Run frontend TypeScript adapter against freshly generated backend run
+        working-directory: frontend
+        env:
+          QOIMA_COORDINATOR_RUN_DIR: ${{ runner.temp }}/coordinator-run/run
+          QOIMA_TEST_BASE_URL: http://127.0.0.1:4173
+        run: |
+          npm run typecheck
+          npx playwright test tests/coordinator-run.spec.ts

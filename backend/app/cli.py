@@ -14,6 +14,7 @@ from jsonschema import ValidationError as SchemaValidationError
 from app.cli_simulation import simulate
 from app.contracts.loader import ContractBundle, ContractError, load_contract_bundle
 from app.contracts.runtime_inputs import validate_config_file
+from app.contracts.v3_schemas import validate_v3_contracts
 from app.contracts.validation import validate_bundle
 from app.conveyor.topology import ConveyorTopology
 from app.data.scenario_materializer import materialize, write_materialized
@@ -69,7 +70,7 @@ def _validate_contracts(bundle: ContractBundle) -> dict[str, Any]:
         raise InvalidInputError("; ".join(issues))
     topology = ConveyorTopology.from_layout(bundle.layout)
     paths = AllPairsPaths.from_graph(bundle.layout.picker_graph)
-    return {
+    report: dict[str, Any] = {
         "status": "passed",
         "issues": [],
         "summary": {
@@ -81,6 +82,9 @@ def _validate_contracts(bundle: ContractBundle) -> dict[str, Any]:
             "actors": len(bundle.actors.actors),
         },
     }
+    if (bundle.directory / "v3").is_dir() or bundle.directory == default_contracts_dir().resolve():
+        report["v3_contracts"] = validate_v3_contracts(bundle.directory)
+    return report
 
 
 def _execute(args: argparse.Namespace, bundle: ContractBundle) -> dict[str, Any]:

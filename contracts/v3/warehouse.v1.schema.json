@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qoimatwin.local/contracts/v3/warehouse.v1.schema.json",
+  "title": "QoimaTwin V3 Warehouse Builder HTTP Contract",
+  "x-contract-id": "warehouse",
+  "x-contract-version": "1",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/spec" },
+    { "$ref": "#/$defs/detail_response" },
+    { "$ref": "#/$defs/version_entry" },
+    { "$ref": "#/$defs/compiled_response" }
+  ],
+  "$defs": {
+    "id_str": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$"
+    },
+    "wid_str": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "xz": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "size3": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "number", "exclusiveMinimum": 0 }
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": { "$ref": "#/$defs/xz" },
+        "max": { "$ref": "#/$defs/xz" }
+      }
+    },
+    "building": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width_x_m", "length_z_m", "clear_height_m"],
+      "properties": {
+        "width_x_m": { "type": "number", "exclusiveMinimum": 0 },
+        "length_z_m": { "type": "number", "exclusiveMinimum": 0 },
+        "clear_height_m": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "rack_type": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outer_xyz_m",
+        "deck_top_y_m",
+        "bay_centres_x_m",
+        "cell_usable_xyz_m",
+        "cell_payload_kg",
+        "module_payload_kg",
+        "access"
+      ],
+      "properties": {
+        "label": { "type": "string" },
+        "outer_xyz_m": { "$ref": "#/$defs/size3" },
+        "operating_height_m": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "deck_top_y_m": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "bay_centres_x_m": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number" }
+        },
+        "cell_usable_xyz_m": { "$ref": "#/$defs/size3" },
+        "front_clearance_m": { "type": "number", "minimum": 0 },
+        "cell_payload_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "module_payload_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "max_handling_units_per_cell": { "type": "integer", "minimum": 1 },
+        "access": { "type": "string", "enum": ["walk", "forklift"] },
+        "reserve_levels": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "reserve_access": { "type": "string", "enum": ["walk", "forklift"] }
+      }
+    },
+    "zone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["zone_id", "kind", "rect"],
+      "properties": {
+        "zone_id": { "$ref": "#/$defs/id_str" },
+        "kind": {
+          "type": "string",
+          "enum": ["storage", "reserve", "inbound", "outbound", "packing", "buffer", "charging", "office", "aisle", "other"]
+        },
+        "label": { "type": "string" },
+        "rect": { "$ref": "#/$defs/rect" }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module_id", "rack_type", "zone_id", "pos_xz"],
+      "properties": {
+        "module_id": { "$ref": "#/$defs/id_str" },
+        "rack_type": { "$ref": "#/$defs/id_str" },
+        "zone_id": { "$ref": "#/$defs/id_str" },
+        "pos_xz": { "$ref": "#/$defs/xz" },
+        "yaw_rad": { "type": "number" }
+      }
+    },
+    "rack_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row_id", "rack_type", "zone_id", "start_xz", "count", "pitch_m"],
+      "properties": {
+        "row_id": { "$ref": "#/$defs/id_str" },
+        "rack_type": { "$ref": "#/$defs/id_str" },
+        "zone_id": { "$ref": "#/$defs/id_str" },
+        "start_xz": { "$ref": "#/$defs/xz" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "pitch_m": { "type": "number", "exclusiveMinimum": 0 },
+        "direction_rad": { "type": "number" },
+        "yaw_rad": { "type": "number" }
+      }
+    },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port_id", "kind", "pos_xz", "width_m"],
+      "properties": {
+        "port_id": { "$ref": "#/$defs/id_str" },
+        "kind": { "type": "string", "enum": ["inbound", "outbound"] },
+        "pos_xz": { "$ref": "#/$defs/xz" },
+        "width_m": { "type": "number", "exclusiveMinimum": 0 },
+        "vehicle": { "type": "boolean" }
+      }
+    },
+    "station": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["station_id", "kind", "pos_xz", "footprint_xz_m"],
+      "properties": {
+        "station_id": { "$ref": "#/$defs/id_str" },
+        "kind": { "type": "string", "enum": ["packing", "induction", "charging", "conveyor", "workcell", "other"] },
+        "zone_id": {
+          "oneOf": [{ "$ref": "#/$defs/id_str" }, { "type": "null" }]
+        },
+        "pos_xz": { "$ref": "#/$defs/xz" },
+        "yaw_rad": { "type": "number" },
+        "footprint_xz_m": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number", "exclusiveMinimum": 0 },
+            { "type": "number", "exclusiveMinimum": 0 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "blocks_traffic": { "type": "boolean" }
+      }
+    },
+    "staff_member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actor_id", "role", "home_zone"],
+      "properties": {
+        "actor_id": { "$ref": "#/$defs/id_str" },
+        "role": { "type": "string", "enum": ["picker", "packer", "receiver", "shipper", "driver", "supervisor", "other"] },
+        "name": { "type": "string" },
+        "home_zone": { "$ref": "#/$defs/id_str" },
+        "shift_start_s": { "type": "number", "minimum": 0 },
+        "shift_end_s": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "equipment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["equipment_id", "kind", "home_zone"],
+      "properties": {
+        "equipment_id": { "$ref": "#/$defs/id_str" },
+        "kind": { "type": "string", "enum": ["forklift", "amr", "agv", "arm", "drone", "charger", "cart", "other"] },
+        "home_zone": { "$ref": "#/$defs/id_str" },
+        "model_asset": { "type": "string" }
+      }
+    },
+    "sku": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sku_id", "unit_dims_xyz_m", "unit_mass_kg", "handling_unit_dims_xyz_m", "handling_unit_mass_kg"],
+      "properties": {
+        "sku_id": { "$ref": "#/$defs/id_str" },
+        "label": { "type": "string" },
+        "unit_dims_xyz_m": { "$ref": "#/$defs/size3" },
+        "unit_mass_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "handling_unit_dims_xyz_m": { "$ref": "#/$defs/size3" },
+        "handling_unit_mass_kg": { "type": "number", "exclusiveMinimum": 0 },
+        "units_per_handling_unit": { "type": "integer", "minimum": 1 },
+        "rack_types": { "type": "array", "items": { "$ref": "#/$defs/id_str" } }
+      }
+    },
+    "stock_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sku_id", "slot_id"],
+      "properties": {
+        "sku_id": { "$ref": "#/$defs/id_str" },
+        "slot_id": { "$ref": "#/$defs/id_str" },
+        "handling_units": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "traffic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grid_m", "walk_radius_m", "forklift_radius_m", "access_reach_m"],
+      "properties": {
+        "grid_m": { "type": "number", "minimum": 0.1, "maximum": 1.0 },
+        "walk_radius_m": { "type": "number", "exclusiveMinimum": 0 },
+        "forklift_radius_m": { "type": "number", "exclusiveMinimum": 0 },
+        "access_reach_m": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_id", "spec_id", "name", "building"],
+      "properties": {
+        "schema_id": { "const": "qoima.warehouse-spec.v1" },
+        "spec_id": { "$ref": "#/$defs/id_str" },
+        "name": { "type": "string" },
+        "building": { "$ref": "#/$defs/building" },
+        "rack_types": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/rack_type" }
+        },
+        "zones": { "type": "array", "items": { "$ref": "#/$defs/zone" } },
+        "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } },
+        "rack_rows": { "type": "array", "items": { "$ref": "#/$defs/rack_row" } },
+        "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } },
+        "stations": { "type": "array", "items": { "$ref": "#/$defs/station" } },
+        "staff": { "type": "array", "items": { "$ref": "#/$defs/staff_member" } },
+        "equipment": { "type": "array", "items": { "$ref": "#/$defs/equipment" } },
+        "skus": { "type": "array", "items": { "$ref": "#/$defs/sku" } },
+        "stock": { "type": "array", "items": { "$ref": "#/$defs/stock_line" } },
+        "traffic": { "$ref": "#/$defs/traffic" }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warehouse_id", "name", "head", "parent", "created_at"],
+      "properties": {
+        "warehouse_id": { "$ref": "#/$defs/wid_str" },
+        "name": { "type": "string" },
+        "head": { "type": "integer", "minimum": 0 },
+        "parent": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["warehouse_id", "version"],
+              "properties": {
+                "warehouse_id": { "$ref": "#/$defs/wid_str" },
+                "version": { "type": "integer", "minimum": 1 }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "created_at": { "type": "string", "minLength": 1 }
+      }
+    },
+    "detail_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["meta", "warehouse_id", "version", "message", "created_at", "spec_sha256", "spec"],
+      "properties": {
+        "meta": { "$ref": "#/$defs/meta" },
+        "warehouse_id": { "$ref": "#/$defs/wid_str" },
+        "version": { "type": "integer", "minimum": 1 },
+        "message": { "type": "string" },
+        "created_at": { "type": "string", "minLength": 1 },
+        "spec_sha256": { "$ref": "#/$defs/sha256" },
+        "spec": { "$ref": "#/$defs/spec" }
+      }
+    },
+    "version_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warehouse_id", "version", "message", "created_at", "spec_sha256"],
+      "properties": {
+        "warehouse_id": { "$ref": "#/$defs/wid_str" },
+        "version": { "type": "integer", "minimum": 1 },
+        "message": { "type": "string" },
+        "created_at": { "type": "string", "minLength": 1 },
+        "spec_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "compiled_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_id",
+        "spec_id",
+        "spec_sha256",
+        "valid",
+        "issues",
+        "modules",
+        "ports",
+        "stations",
+        "slots",
+        "traffic",
+        "volume"
+      ],
+      "properties": {
+        "schema_id": { "const": "qoima.warehouse-compiled.v1" },
+        "spec_id": { "$ref": "#/$defs/id_str" },
+        "spec_sha256": { "$ref": "#/$defs/sha256" },
+        "valid": { "type": "boolean" },
+        "issues": { "type": "array", "items": { "type": "object" } },
+        "modules": { "type": "array", "items": { "type": "object" } },
+        "ports": { "type": "array", "items": { "type": "object" } },
+        "stations": { "type": "array", "items": { "type": "object" } },
+        "slots": { "type": "array", "items": { "type": "object" } },
+        "traffic": { "type": "object" },
+        "volume": {
+          "type": "object",
+          "required": [
+            "floor_area_m2",
+            "gross_volume_m3",
+            "rack_footprint_m2",
+            "modules",
+            "all",
+            "active",
+            "reserve",
+            "by_zone",
+            "by_rack_type",
+            "stock_mass_kg"
+          ]
+        }
+      }
+    }
+  }
+}
