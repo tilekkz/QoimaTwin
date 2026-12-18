@@ -46,7 +46,7 @@ jobs:
 
       - name: Validate V2 & V3 contract schemas
         working-directory: backend
-        run: uv run python -m app.cli validate-contracts
+        run: uv run python -m app.cli validate-contracts --strict
 
       - name: Generate fresh V3 coordinator run from backend
         working-directory: backend

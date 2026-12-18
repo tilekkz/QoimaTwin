@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -9,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from app.storage.ledger_db import LedgerDatabase
 
@@ -97,3 +101,33 @@ def test_fix14_copilot_reports_unknown_and_degraded_without_stores(tmp_path: Pat
     assert facts_by_id["live:total_events"] == "unknown"
     assert resp["degraded"] is True
     assert set(resp["degraded_sources"]) == {"control_store", "live_hub"}
+
+
+def test_fix15_missing_frontend_fixtures_partial_and_strict_error(
+    tmp_path: Path, contracts_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.cli import main as cli_main
+    from app.contracts.loader import ContractError
+    from app.contracts.v3_schemas import validate_v3_contracts
+
+    isolated_contracts = tmp_path / "isolated" / "contracts"
+    shutil.copytree(contracts_dir, isolated_contracts)
+
+    report = validate_v3_contracts(isolated_contracts)
+    assert report["status"] == "passed_partial"
+    assert report["skipped"] == ["frontend fixtures missing"]
+
+    with pytest.raises(ContractError, match="frontend fixtures missing"):
+        validate_v3_contracts(isolated_contracts, strict=True)
+
+    assert cli_main(["validate-contracts", "--contracts-dir", str(isolated_contracts)]) == 0
+    partial_out = json.loads(capsys.readouterr().out)
+    assert partial_out["status"] == "passed_partial"
+    assert partial_out["skipped"] == ["frontend fixtures missing"]
+
+    assert (
+        cli_main(["validate-contracts", "--contracts-dir", str(isolated_contracts), "--strict"])
+        == 1
+    )
+    strict_out = json.loads(capsys.readouterr().out)
+    assert strict_out["status"] == "failed"

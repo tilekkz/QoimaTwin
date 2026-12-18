@@ -36,7 +36,7 @@ jobs:
       - name: Type check
         run: uv run mypy app tests
       - name: Validate contracts
-        run: uv run python -m app.cli validate-contracts
+        run: uv run python -m app.cli validate-contracts --strict
       - name: Tests with coverage
         run: uv run pytest -m "slow or not slow" -n 2 --dist loadscope --cov --cov-report=term-missing
       - name: Production readiness gates

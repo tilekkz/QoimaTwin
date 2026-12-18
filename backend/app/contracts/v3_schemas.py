@@ -221,17 +221,24 @@ def _validate_warehouse_contracts(fixtures_dir: Path, schema: dict[str, Any]) ->
     return checked
 
 
-def validate_v3_contracts(contracts_dir: Path) -> dict[str, Any]:
+def validate_v3_contracts(contracts_dir: Path, *, strict: bool = False) -> dict[str, Any]:
     """Validate the 4 versioned V3 JSON Schemas, live warehouse output, and frontend fixtures."""
     registry = load_v3_registry(contracts_dir)
     fixtures_dir = contracts_dir.parent / "frontend" / "tests" / "fixtures"
     checked = _validate_warehouse_contracts(fixtures_dir, registry["warehouse"]["schema"])
+    skipped: list[str] = []
     if fixtures_dir.is_dir():
         checked += _validate_coordinator_fixtures(
             fixtures_dir, registry["coordinator-run"]["schema"]
         )
         checked += _validate_offer_plan_fixtures(fixtures_dir, registry["offer-plan"]["schema"])
+    else:
+        skipped.append("frontend fixtures missing")
+        if strict:
+            raise ContractError("Strict contract validation failed: frontend fixtures missing")
     return {
+        "status": "passed_partial" if skipped else "passed",
+        "skipped": skipped,
         "registry_version": REGISTRY_VERSION,
         "contracts": {cid: registry[cid]["schema_version"] for cid in V3_CONTRACT_IDS},
         "checked_artifacts": checked,
