@@ -44,7 +44,7 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Validate V2 & V3 contract schemas
+      - name: Validate V3 contract schemas
         working-directory: backend
         run: uv run python -m app.cli validate-contracts --strict
 
