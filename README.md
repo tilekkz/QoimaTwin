@@ -13,7 +13,7 @@
 | **Backend V3** | [`backend/`](backend/README.md) | Микроядерный DES (`SimulationKernel`), WES Control Mode, AI-платформа, VDA 5050 v2 payload-адаптер (in-process bus), WMS-вебхуки, Multi-Warehouse Ledger, Observability & Security |
 | **Frontend V3** | [`frontend/`](frontend/README.md) | 3D-клиент склада 144 × 72 м (Vite, TypeScript, Three.js): replay, сравнение вариантов A/B, конструктор складов, персонал |
 | **V3 HTTP Contracts** | [`contracts/`](contracts/README.md) | Версионированные JSON Schema контракты V3 (`coordinator-run 0.2.0`, `offer-plan 0.1.1`, `warehouse 1`, `relocation-pair-ndjson 0.1.0`) |
-| **Docker Stack** | [`docker-compose.yml`](docker-compose.yml) | Backend V3 (`--workers 1`) + **PostgreSQL 16** (`psycopg 3`, SQL-триггеры неизменяемости и `pg_notify`) |
+| **Docker Stack** | [`docker-compose.yml`](docker-compose.yml) | Backend V3 (`QOIMA_WORKERS`) + **PostgreSQL 16** + **Redis 7** (multi-worker E-STOP, rate limit, SSE Pub/Sub) + **Mosquitto** (VDA 5050 v2 MQTT) |
 | **NVIDIA GPU AI Stack** | [`docker-compose.ai.yml`](docker-compose.ai.yml) | **vLLM** (`Qwen/Qwen2.5-7B-Instruct`, prefix caching, XGrammar) на NVIDIA GPU + CPU fallback (**Ollama**) |
 | **PostgreSQL DDL** | [`backend/migrations/postgres/`](backend/migrations/postgres/0001_init_v3_immutable_outbox.sql) | Инициализация таблиц тенантов, триггеров `BEFORE UPDATE OR DELETE` и `outbox_events` (`in_flight` claim) |
 | **3D Assets & CI** | `assets/`, [`.github/workflows/`](.github/workflows/backend-ci.yml) | Blender-исходники, GLB-пайплайн и CI-проверки (`backend-ci`, `contract-ci`) |
@@ -36,7 +36,7 @@
 
 ### 3. Внешние интеграции: WMS Webhooks и VDA 5050 v2 (in-process эмулятор)
 - **WMS Webhooks (`/api/v3/integrations/wms/events`):** fail-closed `HMAC-SHA256` (`X-WMS-Signature`, `X-WMS-Timestamp` ±300 с), защита от replay пары `(timestamp, signature)`, дедупликация по `event_id`. Путь `POST /api/v3/integrations/wms/events` вынесен в `HMAC_ONLY_PATHS` (без Bearer-логина, но с обязательной HMAC-проверкой). `GET` остаётся под Bearer-авторизацией.
-- **VDA 5050 v2 camelCase Adapter + Emulated AMR (`/api/v3/integrations/fleet/*`):** сообщения сериализуются в camelCase 2.x (`headerId` на пару `(robot, channel)` под локом, `actionParameters: [{key, value}]`). Остановка шлёт стандартные `instantActions`: `startPause` + `cancelOrder` с `blockingType: HARD` (**аппаратный E-stop живёт вне VDA 5050**). Текущий транспорт — **in-process `InMemoryMqttBus`** (ограниченный `deque`) и эмулятор `EmulatedAmrRobot`; реальный MQTT-брокер пока не подключён.
+- **VDA 5050 v2 camelCase Adapter + Emulated AMR (`/api/v3/integrations/fleet/*`):** сообщения сериализуются в camelCase 2.x (`headerId` на пару `(robot, channel)` под локом, `actionParameters: [{key, value}]`). Остановка шлёт стандартные `instantActions`: `startPause` + `cancelOrder` с `blockingType: HARD` (**аппаратный E-stop (SIL/PL) живёт вне VDA 5050**). Транспорт выбирается автоматически: **in-process `InMemoryMqttBus`** по умолчанию либо внешний MQTT-брокер **`PahoMqttBus`** (`paho-mqtt` v2, QoS 1, TLS, LWT, auto-reconnect) при задании `QOIMA_MQTT_BROKER_URL` (в `docker-compose.yml` добавлен `eclipse-mosquitto:2`).
 
 ### 4. Безопасность, наблюдаемость и реляционный Ledger
 - **Auth fail-closed по умолчанию:** Bearer HMAC-токены (`>= 32` байт секрет, запрет `change-me*` и пустого списка пользователей; отключение только через явный `QOIMA_AUTH_DISABLED=1` с `logger.warning`), отзыв токенов (`/api/v3/auth/logout`), SHA-256 `qmk_*` API-ключи (создание/сброс E-stop/retrain запрещены анонимам всегда).
@@ -70,7 +70,7 @@ uv run python -m app.api --host 127.0.0.1 --port 8000 --store-root ./artifacts/a
 docker compose up -d
 ```
 
-> Контейнеры зафиксированы на `--workers 1`, так как `LiveShiftHub`, `Vda5050FleetAdapter`, эмуляторы роботов, rate limiter и лок E-STOP хранят runtime-состояние в памяти процесса. Целевой этап масштабирования на несколько воркеров — вынос E-STOP, SSE Pub/Sub и rate limiting в **Redis**.
+> При `QOIMA_WORKERS > 1` бэкенд требует `QOIMA_REDIS_URL` (общий E-STOP, sliding-window rate limit через Lua и SSE fan-out в `RedisLiveShiftHub` через Pub/Sub). Для общего состояния флота при нескольких воркерах также задайте `QOIMA_MQTT_BROKER_URL`. Без `QOIMA_REDIS_URL` используйте `--workers 1`.
 
 ### Docker: Self-Hosted AI на сервере с NVIDIA GPU
 

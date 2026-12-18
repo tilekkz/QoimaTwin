@@ -38,7 +38,7 @@ Deterministic warehouse microkernel simulation (DES), slotting optimization, con
   - Emits standard camelCase JSON (`Vda5050Model`, `alias_generator=to_camel`, `actionParameters: [{key, value}]`).
   - Uses standard `startPause` + `cancelOrder` (`blockingType: HARD`) instead of non-standard `emergencyStop` (**hardware E-stop lives outside VDA 5050**).
   - Independent thread-safe `headerId` counter per `(robot, channel)`.
-  - **Transport status:** currently backed by an **in-process `InMemoryMqttBus`** (bounded `deque`) and deterministic `EmulatedAmrRobot`. An external MQTT broker is not wired yet.
+  - **Transport abstraction (`mqtt_bus.py`):** Defaults to in-process `InMemoryMqttBus` (bounded `deque`). Setting `QOIMA_MQTT_BROKER_URL` (`mqtt://` or `mqtts://`) activates `PahoMqttBus` (`paho-mqtt` v2, QoS 1, TLS, LWT, auto-reconnect re-subscribe). Hardware E-STOP (SIL/PL) always lives outside VDA 5050.
 
 ### 6. Relational Ledger (`SQLite WAL` + `PostgreSQL 16` via `psycopg 3`, [ADR 0111](docs/adr/0111-relational-immutability-outbox-and-multi-warehouse.md))
 - `LedgerBackend` protocol + `open_ledger_backend(db_path=..., database_url=...)` selects `PostgresLedgerDatabase` (`psycopg 3`, auto-applying `migrations/postgres/0001_init_v3_immutable_outbox.sql`) when `QOIMA_DATABASE_URL` is `postgresql://...`, or `LedgerDatabase` (`SQLite WAL`) by default.
@@ -62,7 +62,7 @@ docker compose up -d
 docker compose -f docker-compose.ai.yml --profile gpu up -d
 ```
 
-> **Single-worker requirement (`--workers 1`):** `ControlCommandStore._lock`, `LiveShiftHub`, `Vda5050FleetAdapter`, `EmulatedAmrRobot`, and `SlidingWindowRateLimiter` keep runtime state in-process. Containers enforce `--workers 1`. Target multi-worker architecture: **Redis** for shared E-STOP state, SSE Pub/Sub fan-out, and distributed rate limiting.
+> **Multi-worker mode (`QOIMA_WORKERS > 1`):** Launching with `--workers > 1` requires `QOIMA_REDIS_URL` for shared E-STOP state + distributed lock (`RedisControlCoordinator`), atomic Lua sliding-window rate limiting (`RedisSlidingWindowRateLimiter`), and cross-worker SSE Pub/Sub (`RedisLiveShiftHub`). Set `QOIMA_MQTT_BROKER_URL` for shared VDA 5050 fleet state across workers.
 
 ### Key Environment Variables
 
@@ -75,7 +75,15 @@ docker compose -f docker-compose.ai.yml --profile gpu up -d
 | `QOIMA_AUTH_DISABLED` | unset (auth ON) | Set to `1`/`true`/`yes` to disable HTTP bearer auth (logs `WARNING`) |
 | `QOIMA_PG_PASSWORD` | **required** in compose | PostgreSQL 16 password (`:?` check in `docker-compose.yml`) |
 | `QOIMA_DATABASE_URL` | `""` (SQLite WAL) | `postgresql://...` DSN enabling `PostgresLedgerDatabase` (`psycopg 3`) |
-| `QOIMA_TEST_DATABASE_URL` | `""` | Optional live PostgreSQL DSN for `@pytest.mark.pg` integration test |
+| `QOIMA_TEST_DATABASE_URL` | `""` | Optional live PostgreSQL DSN for `@pytest.mark.pg` CI integration tests |
+| `QOIMA_REDIS_URL` | `""` (in-process) | Redis URL enabling multi-worker E-STOP, rate limiter & SSE Pub/Sub |
+| `QOIMA_TEST_REDIS_URL` | `""` | Optional live Redis URL for `@pytest.mark.redis` CI integration tests |
+| `QOIMA_WORKERS` | `1` | Uvicorn worker count (`> 1` requires `QOIMA_REDIS_URL`) |
+| `QOIMA_MQTT_BROKER_URL` | `""` (in-memory) | `mqtt://` or `mqtts://` broker URL enabling `PahoMqttBus` |
+| `QOIMA_MQTT_USERNAME` / `QOIMA_MQTT_PASSWORD` | `""` | Optional MQTT broker credentials |
+| `QOIMA_MQTT_TLS_CA_CERT` | `""` | Optional CA certificate path for `mqtts://` |
+| `QOIMA_MQTT_CLIENT_ID` | auto-generated | Optional MQTT client identifier |
+| `QOIMA_TEST_MQTT_BROKER_URL` | `""` | Optional live Mosquitto URL for `@pytest.mark.mqtt` CI tests |
 | `QOIMA_WMS_WEBHOOK_SECRET` | `""` (fail-closed `401`) | Shared HMAC-SHA256 secret for `POST /api/v3/integrations/wms/events` |
 | `QOIMA_WMS_ALLOW_UNSIGNED` | unset | Set to `1` for dev-only unsigned WMS webhooks (logs `WARNING`) |
 | `QOIMA_TRUSTED_PROXIES` | `""` | Comma-separated IP/CIDR list allowed to supply `X-Forwarded-For` |
