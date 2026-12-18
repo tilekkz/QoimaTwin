@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qoimatwin.local/contracts/v3/relocation-pair-ndjson.v0.1.0.schema.json",
+  "title": "QoimaTwin V3 Relocation Pair NDJSON Stream Contract",
+  "x-contract-id": "relocation-pair-ndjson",
+  "x-contract-version": "0.1.0",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/header_record" },
+    { "$ref": "#/$defs/file_record" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nonneg_int": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nonempty_str": {
+      "type": "string",
+      "minLength": 1
+    },
+    "member_path": {
+      "type": "string",
+      "pattern": "^(manifest\\.json|catalog\\.json|inputs\\.json|events/\\d{8}\\.json|snapshots/\\d{16}\\.json)$"
+    },
+    "file_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/member_path" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "event_chunk_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256", "start_tick", "end_tick", "first_seq", "last_seq"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^events/\\d{8}\\.json$" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "start_tick": { "$ref": "#/$defs/nonneg_int" },
+        "end_tick": { "$ref": "#/$defs/nonneg_int" },
+        "first_seq": { "$ref": "#/$defs/nonneg_int" },
+        "last_seq": { "$ref": "#/$defs/nonneg_int" }
+      }
+    },
+    "snapshot_chunk_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256", "tick", "last_seq"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^snapshots/\\d{16}\\.json$" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "last_seq": { "type": "integer", "minimum": -1 }
+      }
+    },
+    "transport_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "transport_version",
+        "engine_version",
+        "run_id",
+        "input_hash",
+        "common_input_hash",
+        "registry_common_hash",
+        "inputs",
+        "catalog",
+        "event_chunks",
+        "snapshot_chunks"
+      ],
+      "properties": {
+        "schema_version": { "const": "qoima-relocation-run-0.1.0" },
+        "transport_version": { "const": "qoima-relocation-run-bundle-0.1.0" },
+        "engine_version": { "const": "qoima-manual-relocation-proposal-1" },
+        "run_id": { "$ref": "#/$defs/sha256" },
+        "input_hash": { "$ref": "#/$defs/sha256" },
+        "common_input_hash": { "$ref": "#/$defs/sha256" },
+        "registry_common_hash": { "$ref": "#/$defs/sha256" },
+        "inputs": { "$ref": "#/$defs/file_descriptor" },
+        "catalog": { "$ref": "#/$defs/file_descriptor" },
+        "event_chunks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/event_chunk_descriptor" }
+        },
+        "snapshot_chunks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/snapshot_chunk_descriptor" }
+        }
+      }
+    },
+    "header_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_type",
+        "schema_version",
+        "pair_id",
+        "arm",
+        "native_run_id",
+        "input_hash",
+        "pair_input_hash",
+        "common_input_hash",
+        "registry_common_hash",
+        "origin",
+        "transport_manifest",
+        "stream_descriptors"
+      ],
+      "properties": {
+        "record_type": { "const": "header" },
+        "schema_version": { "const": "qoima-saved-relocation-arm-ndjson-0.1.0" },
+        "pair_id": { "$ref": "#/$defs/sha256" },
+        "arm": { "type": "string", "enum": ["baseline", "candidate"] },
+        "native_run_id": { "$ref": "#/$defs/sha256" },
+        "input_hash": { "$ref": "#/$defs/sha256" },
+        "pair_input_hash": { "$ref": "#/$defs/sha256" },
+        "common_input_hash": { "$ref": "#/$defs/sha256" },
+        "registry_common_hash": { "$ref": "#/$defs/sha256" },
+        "origin": { "const": "verified_saved_native_pair" },
+        "transport_manifest": { "$ref": "#/$defs/transport_manifest" },
+        "stream_descriptors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/file_descriptor" }
+        }
+      }
+    },
+    "file_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_type", "path", "bytes", "sha256", "body_base64"],
+      "properties": {
+        "record_type": { "const": "file" },
+        "path": { "$ref": "#/$defs/member_path" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "body_base64": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

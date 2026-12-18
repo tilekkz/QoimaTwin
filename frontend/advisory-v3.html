@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="qoima-data-source" content="run"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta name="theme-color" content="#E9EFEC"/>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%230E8076'/%3E%3Ccircle cx='20' cy='19' r='9' fill='none' stroke='white' stroke-width='3.4'/%3E%3Cpath d='M24 23l6 6' stroke='white' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E"/>
+  <title>Рекомендации по размещению · QoimaTwin V3</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="home-v3.html">
+      <span class="brand-mark" aria-hidden="true">Q</span>
+      <span><strong>QoimaTwin</strong><small>Рекомендации / V3</small></span>
+    </a>
+  </header>
+
+  <main id="advisory" class="adv">
+    <aside class="adv-side" aria-label="Загрузка плана рекомендаций">
+      <h1>Рекомендации</h1>
+      <p class="adv-lead">Просмотр сохранённого расчёта <code>offer-plans</code> V3. Все числа, статусы, причины и хэши берутся напрямую из бэкенда; нерассчитанные величины показаны как «—».</p>
+
+      <form id="adv-form" class="adv-form" novalidate>
+        <label>
+          <span>ID плана (<code>planning_id</code>, 64 hex)</span>
+          <input id="adv-plan-id" name="plan" placeholder="64 строчных hex-символа" autocomplete="off" spellcheck="false" required/>
+        </label>
+        <div class="adv-form-actions">
+          <button type="submit">Загрузить план</button>
+        </div>
+      </form>
+
+      <p id="adv-status" class="adv-status" role="status" aria-live="polite">Укажите 64-символьный planning_id или откройте страницу с параметром ?plan=…</p>
+
+      <details class="adv-how">
+        <summary>О рекомендательном режиме</summary>
+        <p>Страница читает только <code>GET /api/v3/offer-plans/{id}/result</code> и связанный артефакт <code>decision.json</code>, проверяя совпадение <code>plan_id</code> и <code>sha256</code>.</p>
+        <p>Кнопки «Подтвердить» и «Отклонить» фиксируют решение только в локальном журнале этого браузера (<code>localStorage</code>) и не отправляют команд на склад или запросов на сервер.</p>
+        <p>В модели V3 <code>1 000 000</code> тиков = <code>1 с</code>; валюта и ручные оценки не подставляются.</p>
+      </details>
+    </aside>
+
+    <section class="adv-main" aria-label="План рекомендаций и локальный журнал">
+      <div id="adv-banner" class="adv-banner" role="note" aria-label="Режим работы">
+        <span class="adv-banner-title">Режим: рекомендации — команды на склад не отправляются</span>
+        <div class="adv-banner-meta">
+          <span class="adv-chip">engine_calls: 0</span>
+          <span class="adv-chip">operational_admission: false</span>
+          <span class="adv-chip">Журнал: локальный (браузер)</span>
+        </div>
+      </div>
+
+      <p id="adv-empty" class="adv-empty">Загрузите сохранённый план V3 (<code>?plan=&lt;64-hex&gt;</code>), чтобы увидеть оценки перемещений, расчёт в секундах и тиках, причины и хэши артефактов.</p>
+
+      <div id="adv-result" hidden>
+        <section class="adv-section" aria-label="Сводка плана">
+          <div class="adv-section-head">
+            <h2>Сводка расчёта плана</h2>
+            <span id="adv-plan-pill" class="adv-pill"></span>
+          </div>
+          <div class="adv-cards">
+            <article class="adv-card">
+              <span class="adv-card-label">Статус плана</span>
+              <strong id="adv-val-status" class="adv-card-value">—</strong>
+              <span id="adv-sub-status" class="adv-card-sub"></span>
+            </article>
+            <article class="adv-card">
+              <span class="adv-card-label">Причина отбора</span>
+              <strong id="adv-val-reason" class="adv-card-value">—</strong>
+              <span id="adv-sub-reason" class="adv-card-sub"></span>
+            </article>
+            <article class="adv-card">
+              <span class="adv-card-label">Нераспределённые предложения</span>
+              <strong id="adv-val-unallocated" class="adv-card-value">—</strong>
+              <span id="adv-sub-unallocated" class="adv-card-sub"></span>
+            </article>
+            <article class="adv-card">
+              <span class="adv-card-label">Оценено кандидатов</span>
+              <strong id="adv-val-evals" class="adv-card-value">—</strong>
+              <span id="adv-sub-evals" class="adv-card-sub"></span>
+            </article>
+          </div>
+        </section>
+
+        <section class="adv-section" aria-labelledby="adv-evals-heading">
+          <div class="adv-section-head">
+            <h2 id="adv-evals-heading">Оценки кандидатов (<code>decision.evaluations</code>)</h2>
+            <span class="adv-note">Числа и причины напрямую из <code>decision.json</code></span>
+          </div>
+          <div id="adv-eval-list" class="adv-eval-list"></div>
+        </section>
+
+        <section class="adv-section" aria-labelledby="adv-hashes-heading">
+          <div class="adv-section-head">
+            <h2 id="adv-hashes-heading">Идентификаторы и хэши артефактов</h2>
+          </div>
+          <dl id="adv-hashes" class="adv-hashes"></dl>
+          <details class="adv-detail">
+            <summary>Реестр файлов плана (<code>result.files</code>)</summary>
+            <div class="adv-table-wrap">
+              <table class="adv-table" aria-label="Файлы плана">
+                <thead>
+                  <tr>
+                    <th>Файл</th>
+                    <th class="n">Байт</th>
+                    <th>SHA-256</th>
+                  </tr>
+                </thead>
+                <tbody id="adv-files-body"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <section class="adv-section" aria-labelledby="adv-log-heading">
+        <div class="adv-section-head">
+          <h2 id="adv-log-heading">Локальный журнал решений <span class="adv-pill" data-kind="warn">локально · только в браузере</span></h2>
+        </div>
+        <div class="adv-log-bar">
+          <span id="adv-log-count" class="adv-note"></span>
+          <div class="adv-log-actions">
+            <button id="adv-export-json" type="button" class="adv-btn-ghost">Экспорт JSON</button>
+            <button id="adv-clear-log" type="button" class="adv-btn-ghost">Очистить журнал</button>
+          </div>
+        </div>
+        <div class="adv-table-wrap">
+          <table class="adv-table" aria-label="Локальный журнал решений">
+            <thead>
+              <tr>
+                <th>Время (UTC)</th>
+                <th>Решение</th>
+                <th>ГЕ и маршрут</th>
+                <th>Причина</th>
+                <th>План / режим</th>
+              </tr>
+            </thead>
+            <tbody id="adv-log-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script type="module" src="/src/adaptive-v3/advisory/advisoryPage.ts"></script>
+  <script type="module" src="/src/adaptive-v3/shell/shell.ts"></script>
+</body>
+</html>

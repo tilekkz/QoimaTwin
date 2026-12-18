@@ -1,0 +1,102 @@
+{
+  "schema": "qoima-robot-dimensions-v3.1",
+  "status": "SPEC",
+  "units": "m",
+  "up_axis": "Y",
+  "forward_axis": "+Z",
+  "basis": "demo_assumption inside the sourced ranges of work/ai-stage0/robots-research.md (section 2)",
+  "conventions": {
+    "dimensions_xyz_m": "runtime [width X, height Y, length Z]; +Z is the travel/working front",
+    "origin": "floor centre of the complete footprint: min Y = 0, footprint centred on X and Z",
+    "articulation": "every moving part sits under its own pivot (rotation) or slide node (translation) whose origin is the real joint centre",
+    "robot_accent": "#274CB6 must be used on every robot (status, branding or body accent)"
+  },
+  "common_checks": {
+    "origin_floor_tolerance_m": 0.005,
+    "origin_centre_tolerance_ratio": 0.03,
+    "max_degenerate_triangle_ratio": 0.005,
+    "require_finite_geometry": true,
+    "require_unit_root_scale": true
+  },
+  "assets": {
+    "robot-amr": {
+      "class": "Collaborative picking AMR (tote cart with shelves)",
+      "sources": ["https://mobile-industrial-robots.com/products/robots/mir250/specifications",
+                  "https://www.abelwomack.com/automation/autonomous-mobile-robots-amr/",
+                  "https://www.mobile-robots.com/manufacturer/6-river-systems/"],
+      "dimensions_xyz_m": [0.58, 1.45, 0.80],
+      "tolerance_ratio": 0.03,
+      "required_pivots": {"wheel_drive_left": "X", "wheel_drive_right": "X"},
+      "required_slides": {},
+      "required_anchors": ["lidar_front", "lidar_rear", "status_beacon", "operator_screen", "tote_slot_1", "tote_slot_2", "tote_slot_3"],
+      "min_source_parts": 30,
+      "max_triangles": 8000,
+      "max_runtime_meshes": 10,
+      "max_materials": 8
+    },
+    "robot-forklift": {
+      "class": "Autonomous pallet stacker (forks forward, mast lowered)",
+      "sources": ["https://www.rockwellautomation.com/content/dam/rockwell-automation/documents/pdf/events/automate/otto-lifter-data-sheet.pdf",
+                  "https://www.jungheinrich.co.uk/automation/mobile-robots/high-stack-applications/erc-213a-217a-108386",
+                  "https://www.jungheinrich.co.uk/automation/mobile-robots/eks-215a-990468"],
+      "dimensions_xyz_m": [1.00, 2.25, 2.50],
+      "tolerance_ratio": 0.03,
+      "required_pivots": {"wheel_drive": "X", "wheel_load_left": "X", "wheel_load_right": "X"},
+      "required_slides": {"fork_carriage": {"axis": "Y", "min_travel_m": 1.0}},
+      "required_anchors": ["lidar_front", "lidar_rear", "status_beacon", "pallet_seat", "safety_scanner_left", "safety_scanner_right"],
+      "min_source_parts": 45,
+      "max_triangles": 16000,
+      "max_runtime_meshes": 14,
+      "max_materials": 8
+    },
+    "robot-arm": {
+      "class": "6-axis box-handling arm on a pedestal with vacuum gripper",
+      "sources": ["https://www.universal-robots.com/media/1807466/ur10e_e-series_datasheets_web.pdf",
+                  "https://crx.fanuc.eu/fanuc-cobot-crx-20ia-l/"],
+      "base_diameter_m": 0.20,
+      "base_diameter_tolerance_ratio": 0.05,
+      "reach_m": 1.30,
+      "reach_tolerance_ratio": 0.03,
+      "reach_definition": "bind pose = arm stretched horizontally along +Z; distance from j2_shoulder origin to tool_flange anchor",
+      "pedestal_height_m": 0.60,
+      "pedestal_basis": "demo_assumption (not sourced; typical palletising pedestal)",
+      "required_pivots": {"j1_base": "Y", "j2_shoulder": "X", "j3_elbow": "X", "j4_wrist_1": "X", "j5_wrist_2": "Y", "j6_wrist_3": "Z"},
+      "pivot_chain": ["j1_base", "j2_shoulder", "j3_elbow", "j4_wrist_1", "j5_wrist_2", "j6_wrist_3"],
+      "required_slides": {},
+      "required_anchors": ["tool_flange", "tool_tcp", "base_mount"],
+      "min_source_parts": 30,
+      "max_triangles": 12000,
+      "max_runtime_meshes": 14,
+      "max_materials": 8
+    },
+    "robot-drone": {
+      "class": "Indoor inventory quadcopter with prop guards, resting on its gear",
+      "sources": ["https://www.corvus-robotics.com/corvus-one", "https://www.verity.net/technology"],
+      "span_m": 0.76,
+      "span_tolerance_ratio": 0.03,
+      "span_definition": "max(width X, length Z) including guards",
+      "max_height_m": 0.35,
+      "height_basis": "demo_assumption (height not confirmed in sources)",
+      "required_pivots": {"prop_1": "Y", "prop_2": "Y", "prop_3": "Y", "prop_4": "Y"},
+      "required_slides": {},
+      "required_anchors": ["camera_front", "lidar_top", "status_beacon", "dock_contact"],
+      "min_source_parts": 25,
+      "max_triangles": 6000,
+      "max_runtime_meshes": 8,
+      "max_materials": 7
+    },
+    "robot-charger": {
+      "class": "AMR floor charging station with contact plate",
+      "sources": ["https://mobile-industrial-robots.com/products/applications/mir-charge-48v"],
+      "dimensions_xyz_m": [0.49, 0.29, 0.62],
+      "tolerance_ratio": 0.03,
+      "required_pivots": {},
+      "required_slides": {},
+      "required_anchors": ["dock_contact", "status_beacon"],
+      "min_source_parts": 10,
+      "max_triangles": 2500,
+      "max_runtime_meshes": 4,
+      "max_materials": 5
+    }
+  }
+}

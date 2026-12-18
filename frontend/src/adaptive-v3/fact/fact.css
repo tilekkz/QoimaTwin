@@ -1,0 +1,48 @@
+/* Forecast vs fact: data panel on the left, the comparison fills the rest under the shared 70px bar. */
+.fc{--forecast:#7B5CC4;--fact:#0B8C80;display:grid;grid-template-columns:330px 1fr;gap:14px;min-height:calc(100vh - 70px);padding:14px;box-sizing:border-box;font:13px/1.45 var(--ui,system-ui);color:var(--ink,#1C2A28)}
+.fc-side,.fc-main{border-radius:18px;padding:18px;background:rgba(250,252,251,.86);box-sizing:border-box}
+.fc-side{display:flex;flex-direction:column;gap:12px;align-self:start;position:sticky;top:84px}
+.fc h1{font:600 19px/1.2 var(--display,system-ui);margin:0}
+.fc-lead{margin:0;color:var(--muted,#63726E)}
+.fc-form{display:grid;gap:10px}
+.fc-form label{display:grid;gap:3px;font-size:11px;color:var(--muted,#63726E)}
+.fc-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fc input,.fc select{font:inherit;color:var(--ink,#1C2A28);border:1px solid var(--hair,rgba(28,42,40,.14));border-radius:9px;background:#fff;padding:6px 8px;box-sizing:border-box;min-width:0}
+.fc-actions{display:flex;align-items:center;gap:12px}
+.fc button{font:inherit;cursor:pointer;border:0;border-radius:9px;padding:7px 14px;font-weight:600}
+.fc button[type=submit]{background:var(--accent,#0E8076);color:#fff}/* beats the shell's .qs main button */
+.fc .fc-link{background:none;color:var(--accent,#0E8076);padding:2px 0;font-weight:600;text-decoration:none}
+.fc [hidden]{display:none!important}
+.fc-status{white-space:pre-line;margin:0;padding:7px 10px;border-radius:9px;background:var(--accent-soft,rgba(14,128,118,.12));font-size:12px}
+.fc-status[data-kind=error]{background:rgba(229,72,77,.12);color:#9E2A2E}
+.fc-status[data-kind=busy]{background:rgba(28,42,40,.06);color:var(--muted,#63726E)}
+.fc-how summary,.fc-detail summary{cursor:pointer;font-weight:600;font-size:12px}
+.fc-how p{margin:8px 0 0;font-size:12px;color:var(--muted,#63726E)}
+.fc-empty{margin:0;color:var(--muted,#63726E)}
+.fc-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:10px}
+.fc-window{margin:0;color:var(--muted,#63726E);font-size:12px}
+.fc-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.fc-table th,.fc-table td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--hair,rgba(28,42,40,.1))}
+.fc-table thead th{font-size:11px;font-weight:600;color:var(--muted,#63726E);text-transform:uppercase;letter-spacing:.04em}
+.fc-table tbody th{font-weight:500}
+.fc-table .n{text-align:right}
+.fc-sub{display:block;font-size:11px;color:var(--muted,#63726E);font-weight:400;white-space:normal}
+#fc-summary tr{cursor:pointer}
+#fc-summary tr:hover{background:rgba(28,42,40,.035)}
+#fc-summary tr[aria-selected=true]{background:var(--accent-soft,rgba(14,128,118,.1))}
+#fc-summary tr:focus-visible{outline:2px solid var(--accent,#0E8076);outline-offset:-2px}
+.fc-chart{margin:18px 0 8px}
+.fc-chart figcaption{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:6px}
+.fc-legend{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted,#63726E)}
+.fc-legend i,.fc-tip i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-left:8px}
+.fc .k-forecast{background:var(--forecast)}.fc .k-fact{background:var(--fact)}
+.fc-plot{position:relative}
+#fc-svg{display:block;width:100%;height:auto}
+#fc-svg .grid{stroke:rgba(28,42,40,.08)}#fc-svg .axis{stroke:rgba(28,42,40,.35)}
+#fc-svg .tick{font-size:11px;fill:var(--muted,#63726E)}
+#fc-svg .b-forecast{fill:var(--forecast);stroke:var(--forecast);stroke-width:0}#fc-svg .b-fact{fill:var(--fact);stroke:var(--fact);stroke-width:0}
+#fc-svg .zero{stroke-width:2}/* a zero value is a 2px line on the axis, not nothing */
+#fc-svg .hit{fill:transparent;outline:none}#fc-svg .hit.on{fill:rgba(28,42,40,.05)}
+.fc-tip{position:absolute;top:4px;transform:translateX(-50%);display:grid;gap:3px;padding:8px 10px;border-radius:10px;background:#fff;box-shadow:0 4px 18px rgba(16,32,30,.14);font-size:12px;pointer-events:none;white-space:nowrap}
+.fc-tip i{margin:0 6px 0 0}
+@media (max-width:900px){.fc{grid-template-columns:1fr}.fc-side{position:static}}

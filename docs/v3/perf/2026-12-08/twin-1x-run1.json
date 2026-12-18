@@ -1,0 +1,97 @@
+{
+  "measured_at": "2026-12-08T14:01:25.075Z",
+  "tool": "frontend/tools/measure-fps-v3.mjs",
+  "url": "http://127.0.0.1:4173",
+  "device": {
+    "os": "Windows_NT 10.0.26300",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+    "logical_cpus": 12,
+    "memory_gb": 15.7,
+    "gpu": {
+      "vendor": "Google Inc. (Intel)",
+      "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x000046A3) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  },
+  "browser": {
+    "name": "Chrome (Playwright channel=chrome), headless",
+    "version": "158.0.8127.108",
+    "viewport": {
+      "width": 1366,
+      "height": 768
+    },
+    "device_scale_factor": 1,
+    "args": [
+      "--use-angle=d3d11",
+      "--ignore-gpu-blocklist",
+      "--enable-gpu-rasterization"
+    ]
+  },
+  "warmup_ms": 3000,
+  "scenario": {
+    "name": "twin-v3 A/B side by side, demo shift playing at 1x, overview camera",
+    "window_s": 60.605,
+    "frames": 4309,
+    "median_fps": 71.9,
+    "mean_fps": 71.1,
+    "p95_frame_ms": 21.3,
+    "p99_frame_ms": 34.8,
+    "max_frame_ms": 2020.7,
+    "frames_over_33ms": 80,
+    "long_frames_50ms_at_s": [
+      [
+        16,
+        55
+      ],
+      [
+        17.2,
+        69
+      ],
+      [
+        32.7,
+        55
+      ],
+      [
+        46.9,
+        56
+      ],
+      [
+        53.5,
+        172
+      ],
+      [
+        60.6,
+        2021
+      ]
+    ]
+  },
+  "page_state": {
+    "t": 61.674838,
+    "playing": true,
+    "mode": "side",
+    "effects": "full",
+    "source_kind": "visual_fixture",
+    "workers_per_copy": 72,
+    "perf": {
+      "passes": 2,
+      "rendered": 0,
+      "reprojected": 0,
+      "calls": 173,
+      "triangles": 84376,
+      "cpu_ms": 6,
+      "scene_ms": 4.8,
+      "dom_ms": 0.8,
+      "totals": {
+        "draws": 4506,
+        "scene_renders": 10,
+        "reprojected": 2
+      },
+      "pixelRatio": 1,
+      "shadows": false
+    }
+  },
+  "page_errors": [],
+  "acceptance": {
+    "criterion": "median FPS >= 30 (P1-5)",
+    "pass": true
+  }
+}

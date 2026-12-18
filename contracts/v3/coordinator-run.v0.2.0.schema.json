@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qoimatwin.local/contracts/v3/coordinator-run.v0.2.0.schema.json",
+  "title": "QoimaTwin V3 Coordinator Run HTTP Contract",
+  "x-contract-id": "coordinator-run",
+  "x-contract-version": "0.2.0",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/manifest_response" },
+    { "$ref": "#/$defs/status_response" },
+    { "$ref": "#/$defs/checkpoint_response" },
+    { "$ref": "#/$defs/transport_manifest" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nonneg_int": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nonempty_str": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rational": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer" },
+        "denominator": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "file_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/nonempty_str" },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "event_chunk_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256", "start_tick", "end_tick", "first_seq", "last_seq"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^events/\\d{8}\\.json$" },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "start_tick": { "$ref": "#/$defs/nonneg_int" },
+        "end_tick": { "$ref": "#/$defs/nonneg_int" },
+        "first_seq": { "$ref": "#/$defs/nonneg_int" },
+        "last_seq": { "$ref": "#/$defs/nonneg_int" }
+      }
+    },
+    "snapshot_chunk_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256", "tick", "last_seq", "roles"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^snapshots/\\d{16}\\.json$" },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "last_seq": { "type": "integer", "minimum": -1 },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["checkpoint", "at_horizon", "at_end"] }
+        }
+      }
+    },
+    "transport_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transport_version",
+        "schema_version",
+        "engine_version",
+        "run_id",
+        "input_hash",
+        "registry_common_hash",
+        "event_chunks",
+        "snapshot_chunks"
+      ],
+      "properties": {
+        "transport_version": { "const": "qoima-coordinator-run-bundle-0.1.0" },
+        "schema_version": { "const": "qoima-coordinator-run-0.2.0" },
+        "engine_version": { "$ref": "#/$defs/nonempty_str" },
+        "run_id": { "$ref": "#/$defs/sha256" },
+        "input_hash": { "$ref": "#/$defs/sha256" },
+        "registry_common_hash": { "$ref": "#/$defs/sha256" },
+        "inputs": { "$ref": "#/$defs/file_descriptor" },
+        "catalog": { "$ref": "#/$defs/file_descriptor" },
+        "event_chunks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/event_chunk_descriptor" }
+        },
+        "snapshot_chunks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/snapshot_chunk_descriptor" }
+        }
+      }
+    },
+    "manifest_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "transport"],
+      "properties": {
+        "run_id": { "$ref": "#/$defs/sha256" },
+        "transport": { "$ref": "#/$defs/transport_manifest" },
+        "files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/file_descriptor" }
+        },
+        "request_files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/file_descriptor" }
+        }
+      }
+    },
+    "metrics_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tick",
+        "labor",
+        "observed",
+        "ports",
+        "receipts",
+        "resources",
+        "role_assignment",
+        "unit",
+        "whole"
+      ],
+      "properties": {
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "labor": { "type": "object" },
+        "observed": { "type": "object" },
+        "ports": { "type": "array", "items": { "type": "object" } },
+        "receipts": { "type": "object" },
+        "resources": { "type": "object" },
+        "role_assignment": { "type": "object" },
+        "unit": { "type": "object" },
+        "whole": { "type": "object" }
+      }
+    },
+    "constraint_violation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tick", "actor_id", "reason"],
+      "properties": {
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "actor_id": { "$ref": "#/$defs/nonempty_str" },
+        "reason": { "$ref": "#/$defs/nonempty_str" },
+        "intent_id": { "type": ["string", "null"] }
+      }
+    },
+    "status_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "run_id",
+        "native_run_id",
+        "input_hash",
+        "registry_common_hash",
+        "business_complete_tick",
+        "resource_drained_tick",
+        "observation_end_tick",
+        "staffing_status",
+        "constraint_violations",
+        "metrics",
+        "operational_admission",
+        "capabilities",
+        "manifest"
+      ],
+      "properties": {
+        "status": { "type": "string", "enum": ["complete", "partial"] },
+        "run_id": { "$ref": "#/$defs/sha256" },
+        "native_run_id": { "$ref": "#/$defs/sha256" },
+        "input_hash": { "$ref": "#/$defs/sha256" },
+        "registry_common_hash": { "$ref": "#/$defs/sha256" },
+        "request_sha256": { "$ref": "#/$defs/sha256" },
+        "business_complete_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "resource_drained_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "observation_end_tick": { "$ref": "#/$defs/nonneg_int" },
+        "staffing_status": { "$ref": "#/$defs/nonempty_str" },
+        "constraint_violations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/constraint_violation" }
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metrics_version",
+            "counts_boundary",
+            "cycle_completion",
+            "integral_window",
+            "completion",
+            "at_horizon",
+            "at_end"
+          ],
+          "properties": {
+            "metrics_version": { "$ref": "#/$defs/nonempty_str" },
+            "counts_boundary": { "$ref": "#/$defs/nonempty_str" },
+            "cycle_completion": { "$ref": "#/$defs/nonempty_str" },
+            "integral_window": { "$ref": "#/$defs/nonempty_str" },
+            "completion": { "type": "object" },
+            "at_horizon": { "$ref": "#/$defs/metrics_snapshot" },
+            "at_end": { "$ref": "#/$defs/metrics_snapshot" }
+          }
+        },
+        "operational_admission": { "const": false },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        },
+        "manifest": { "type": "string", "pattern": "^/api/v3/coordinator-runs/" }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "start_tick", "planned_end_tick", "source_node", "target_node"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/nonempty_str" },
+        "start_tick": { "$ref": "#/$defs/nonneg_int" },
+        "planned_end_tick": { "$ref": "#/$defs/nonneg_int" },
+        "source_node": { "$ref": "#/$defs/nonempty_str" },
+        "target_node": { "$ref": "#/$defs/nonempty_str" },
+        "order_id": { "type": ["string", "null"] },
+        "cart_id": { "type": ["string", "null"] },
+        "carrying_id": { "type": ["string", "null"] },
+        "route": {
+          "type": ["object", "null"],
+          "properties": {
+            "node_ids": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/nonempty_str" }
+            }
+          }
+        }
+      }
+    },
+    "belt_pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["edge_id", "progress"],
+      "properties": {
+        "edge_id": { "$ref": "#/$defs/nonempty_str" },
+        "progress": { "$ref": "#/$defs/rational" },
+        "yaw_quarters": { "$ref": "#/$defs/rational" }
+      }
+    },
+    "belt_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_id", "kind", "pose", "planned_end_tick"],
+      "properties": {
+        "job_id": { "$ref": "#/$defs/nonempty_str" },
+        "kind": { "$ref": "#/$defs/nonempty_str" },
+        "pose": {
+          "oneOf": [{ "$ref": "#/$defs/belt_pose" }, { "type": "null" }]
+        },
+        "planned_end_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "edge_id": { "type": ["string", "null"] },
+        "hu_id": { "type": ["string", "null"] },
+        "payload_id": { "type": ["string", "null"] },
+        "resources": { "type": "array", "items": { "type": "string" } },
+        "seq": { "$ref": "#/$defs/nonneg_int" },
+        "tick": { "$ref": "#/$defs/nonneg_int" }
+      }
+    },
+    "role_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intent_id", "actor_id"],
+      "properties": {
+        "intent_id": { "$ref": "#/$defs/nonempty_str" },
+        "actor_id": { "$ref": "#/$defs/nonempty_str" },
+        "departed_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "activated_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "return_started_tick": { "type": ["integer", "null"], "minimum": 0 },
+        "restored_tick": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "event_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "tick", "kind", "actor_id", "order_id", "operation", "belt_event"],
+      "properties": {
+        "seq": { "$ref": "#/$defs/nonneg_int" },
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "kind": { "$ref": "#/$defs/nonempty_str" },
+        "actor_id": { "type": ["string", "null"] },
+        "order_id": { "type": ["string", "null"] },
+        "operation": {
+          "oneOf": [{ "$ref": "#/$defs/operation" }, { "type": "null" }]
+        },
+        "belt_event": {
+          "oneOf": [{ "$ref": "#/$defs/belt_event" }, { "type": "null" }]
+        },
+        "role_view": {
+          "oneOf": [{ "$ref": "#/$defs/role_view" }, { "type": "null" }]
+        },
+        "delta": { "type": ["object", "null"] },
+        "unit_context": { "type": ["object", "null"] },
+        "receipt": { "type": ["object", "null"] },
+        "whole_order": { "type": ["object", "null"] },
+        "packing": { "type": ["object", "null"] },
+        "packing_wait_reason": { "type": ["string", "null"] },
+        "inventory_claim": { "type": ["object", "null"] },
+        "released_claim_id": { "type": ["string", "null"] },
+        "resource_id": { "type": ["string", "null"] },
+        "resource_ids": { "type": "array", "items": { "type": "string" } },
+        "work_kind": { "type": ["string", "null"] }
+      }
+    },
+    "checkpoint_worker": {
+      "type": "object",
+      "required": ["actor_id", "node"],
+      "properties": {
+        "actor_id": { "$ref": "#/$defs/nonempty_str" },
+        "node": { "$ref": "#/$defs/nonempty_str" }
+      }
+    },
+    "checkpoint_cart": {
+      "type": "object",
+      "required": ["cart_id", "node"],
+      "properties": {
+        "cart_id": { "$ref": "#/$defs/nonempty_str" },
+        "node": { "$ref": "#/$defs/nonempty_str" }
+      }
+    },
+    "checkpoint_payload": {
+      "type": "object",
+      "required": ["tick", "workers", "carts"],
+      "properties": {
+        "tick": { "$ref": "#/$defs/nonneg_int" },
+        "last_seq": { "type": "integer", "minimum": -1 },
+        "workers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/checkpoint_worker" }
+        },
+        "carts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/checkpoint_cart" }
+        }
+      }
+    },
+    "checkpoint_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint"],
+      "properties": {
+        "run_id": { "$ref": "#/$defs/sha256" },
+        "checkpoint": { "$ref": "#/$defs/checkpoint_payload" }
+      }
+    }
+  }
+}

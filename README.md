@@ -1,77 +1,121 @@
 # QoimaTwin
 
-**Основной проект — цифровой склад 72×48 м:** 200 SKU, 864 адреса хранения, 24 сотрудника, шесть упаковочных постов и конвейерный поток от комплектации до отгрузки.
+**QoimaTwin** — цифровой двойник автономного склада и WES-платформа (Warehouse Execution System): детерминированное микроядро дискретно-событийной симуляции (DES), оптимизация слоттинга, конформное ML-прогнозирование спроса, self-hosted ИИ-копилот под **NVIDIA GPU (vLLM + XGrammar)**, живой SSE-поток событий, управление роботами по **VDA 5050 v2/v3**, мультискладской реляционный ledger с PostgreSQL 16 и 3D-клиент (144 × 72 м) в одном репозитории.
 
-ТЗ v2 подготовлено 07.11.2026. Материалы и контракты готовы; приложение и новая большая 3D-сцена ещё не реализованы. **Тилек** отвечает за 3D, визуальную часть цифрового двойника и frontend. **Арман** — за кодовую логику, архитектуру и расчётное ядро.
+> Legacy V2 полностью выведен из эксплуатации и удалён ([ADR 0107](backend/docs/adr/0107-v2-legacy-decommission.md)). Вся система стандартизирована на архитектуре **V3** (`110` OpenAPI-путей, `10/10` production gates).
 
-## Что изменилось
+---
 
-Прежнее ТЗ ограничивало склад размером 20×18 м, 20 SKU, двумя комплектовщиками и одним упаковщиком. Новая площадь больше в 9.6 раза, ассортимент — в 10 раз. Модули приложенного архива ассетов переиспользуются с сохранением реальных размеров людей и оборудования.
+## Состав репозитория
 
-| Часть | Обязательный масштаб v2 |
-|---|---|
-| Хранение | 12 проходов × 12 секций × 2 стороны × 3 уровня = 864 адреса |
-| Товары | 200 активных SKU; с резервом заняты 600 адресов |
-| Люди | 12 отборщиков, 6 упаковщиков, 2 приёмщика, 2 отгрузчика и 2 водителя: всего 24 |
-| Оборудование | 2 погрузчика, 3 индукции, 6 упаковочных постов, 2 дока |
-| Конвейеры | Замкнутая линия tote длиной 112 м, подачи, ответвления и выход; всего 179 ячеек по 1 м |
-| Входной поток | Normal: 240 заказов/ч; Peak: 600 заказов/ч. Выпуск рассчитывается, а не задаётся |
-| Данные | Синтетический ассортимент 200 SKU; исторический UCI-срез 20 SKU хранится отдельно |
-| Сравнение | Одинаковые заказы и ресурсы; меняется размещение с учётом оплаченного плана переносов |
+| Компонент | Расположение | Назначение |
+|---|---|---|
+| **Backend V3** | [`backend/`](backend/README.md) | Микроядерный DES (`SimulationKernel`), WES Control Mode, AI-платформа, VDA 5050, WMS-вебхуки, Multi-Warehouse Ledger, Observability & Security |
+| **Frontend V3** | [`frontend/`](frontend/README.md) | 3D-клиент склада 144 × 72 м (Vite, TypeScript, Three.js): replay, сравнение вариантов A/B, конструктор складов, персонал |
+| **V3 HTTP Contracts** | [`contracts/`](contracts/README.md) | Версионированные JSON Schema контракты V3 (`coordinator-run 0.2.0`, `offer-plan 0.1.1`, `warehouse 1`, `relocation-pair-ndjson 0.1.0`) |
+| **Production Stack** | [`docker-compose.yml`](docker-compose.yml) | Backend V3 + **PostgreSQL 16** с SQL-триггерами неизменяемости и `pg_notify` |
+| **NVIDIA GPU AI Stack** | [`docker-compose.ai.yml`](docker-compose.ai.yml) | **vLLM** (`Qwen/Qwen2.5-7B-Instruct`, prefix caching, XGrammar) на NVIDIA GPU + CPU fallback (**Ollama**) |
+| **PostgreSQL DDL** | [`backend/migrations/postgres/`](backend/migrations/postgres/0001_init_v3_immutable_outbox.sql) | Инициализация таблиц тенантов, триггеров `BEFORE UPDATE OR DELETE` и `outbox_events` |
+| **3D Assets & CI** | `assets/`, [`.github/workflows/`](.github/workflows/backend-ci.yml) | Blender-исходники, GLB-пайплайн и CI-проверки (`backend-ci`, `frontend-ci`) |
 
-## Навигация
+---
 
-| Материал | Содержание |
-|---|---|
-| [Подробное ТЗ v2](01_Technical_Specification.md) | Объём, операции, остатки, AI, архитектура и API |
-| [PDF для команды](Qoyma_Twin_TZ_and_48h_Plan.pdf) | ТЗ, сцена, план работ и приёмка |
-| [3D и replay: Тилек](03_3D_Scene_and_Replay.md) | Ассеты, instancing, LOD, сцена и визуальные проверки |
-| [Работа вдвоём за 48 часов](04_Work_Packages_48h.md) | Ответственность, часы, интеграция и сокращение объёма |
-| [Контракты v2](contracts/README.md) | Геометрия, 24 сотрудника, остатки, схемы и ручная фикстура |
-| [Приёмка и демо](05_Acceptance_and_Demo.md) | Масштаб, арифметика, поток и корректность сравнения |
-| [Миграция и аудит ZIP](07_Scale_Migration_and_Asset_Audit.md) | Причина пересмотра, сохранение работы и адаптация ассетов |
-| [Репозитории](02_Repositories_and_Research.md) | Доноры, лицензии и ограничения |
-| [Исследование 20 SKU](06_Data_ML_and_Feasibility.md) | Результаты v1, которые не являются проверкой большого склада |
-| [Термины](GLOSSARY.md) | Общий предметный язык |
-| [Данные v1](data/) / [скрипты](tools/) | Агрегаты UCI и исследовательские проверки |
-| [Контракты legacy](contracts/legacy-v1/) | Прежняя модель для проверки арифметики |
-| [Источники](THIRD_PARTY_NOTICES.md) | Атрибуция данных и сторонних материалов |
+## Архитектура и ключевые возможности
 
-## Начало работы
+### 1. Эволюция режимов работы: «Тень → Рекомендации → Живой режим → Управление»
+- **Тень (`Shadow`):** детерминированное микроядро [SimulationKernel](backend/app/v3/kernel/simulation_kernel.py) и все 6 базовых движков (`LightFlowEngine`, `ReceiptFlowEngine`, `WholeFlowEngine`, `CoordinatorEngine`, `PalletSharedEngine`, `RelocationEngine`) сведены к плоской композиции **`mro_depth = 1`** и подключаемым подсистемам (`ReceiptSubsystem`, `WholeHUSubsystem`, `StaffingCoordinatorSubsystem`, `PalletSharedSubsystem`, `RelocationSubsystem`, `LiveStreamSubsystem`, `FaultInjectionSubsystem`, `PredictiveAlertSubsystem`). Подтверждён **7/7 SHA-256 bit-exact golden parity**.
+- **Рекомендации (`Advisory`):** многоцикловая оценка стоимости переносов (`N-1`), слоттинг-планировщик `move_to_free` / `swap` (`P1-8`), мост конструктора складов (`Warehouse Builder -> V3`), и неизменяемый hash-chained журнал решений (`/api/v3/advisory-decisions`, `N-5`).
+- **Шлюз точности (`ControlGate`):** автоматический fail-closed допуск управления (`/api/v3/control/gate`) — HGB Poisson против seasonal baseline на 7 горизонтах планирования и rank-корреляция Спирмена суррогата слоттинга (`1.0`).
+- **Живой режим (`Live SSE`):** стриминг чекпоинтов и событий смены через Server-Sent Events с поддержкой `Last-Event-ID` (`/api/v3/live/sessions/{id}/stream`, `N-3`) и компактные delta/gzip-бандлы (`P2-10`).
+- **Управление и безопасность (`Control Mode`):** 2-шаговый цикл команд (`pending → confirmed → dispatched → completed`), строгий `Idempotency-Key`, аудит с SHA-256 хеш-цепью и персистентный **Emergency Stop** с admin-сбросом (`/api/v3/control/*`, `N-6`).
 
-```bash
-git clone https://github.com/tilekkz/QoimaTwin.git
-cd QoimaTwin
+### 2. Self-Hosted NVIDIA GPU AI Platform ([ADR 0108](backend/docs/adr/0108-self-hosted-gpu-ai-platform.md))
+- **GPU-роутер (`provider.py`):** нативная поддержка **vLLM** (`--enable-prefix-caching`, `--enable-chunked-prefill`, `--guided-decoding-backend xgrammar`, статическая JSON-схема `STATIC_OBSERVATIONS_JSON_SCHEMA` без thrashing кэша), CPU fallback (**Ollama**) и оффлайн детерминированный SHA-256 кэш (`cache_only`). При недоступности LLM система честно деградирует и никогда не выдумывает метрики.
+- **Read-Only AI-Copilot (`/api/v3/ai/{health,explain,chat}`):** жёсткое разделение `measured_facts` (датчики/движок) и `ai_observations` (интерпретация ИИ), zero-hallucination проверка чисел и `fact_id` (`fact_guard.py`), фильтр prompt injection и блокировка утечки секретов; строго только read-only инструменты.
+- **Neuro-Symbolic OptiGuide What-If (`/api/v3/ai/what-if`):** ограниченные counterfactual-сценарии (окна отказов `FaultWindow`, множители спроса/времени хода, блокировки ячеек) прогоняются через реальный слоттинг и `ComposedSimulationBuilder` + `LightFlowEngine` с объяснением дельт по `fact_id`.
+- **Предиктивный диспетчер M3 (`/api/v3/ai/alerts/evaluate` + `PredictiveAlertSubsystem`):** явная трассировка правил `"Почему?"` и создание только `pending`-черновиков команд (полностью блокируется при E-STOP).
+- **Conformal ML + ABC-XYZ (`/api/v3/ai/models{,/retrain}`):** ADI/CV² маршрутизация (гладкий спрос A/B → `HistGradientBoostingRegressor`, редкий/прерывистый спрос C → **Croston-SBA** и **TSB**), **Split Conformal Prediction 90%/95%** (`safe_reorder_cap`), мониторинг дрейфа WAPE и fail-closed промоушен моделей (только `администратор`).
+- **Hybrid BM25 + TF-IDF Cosine RAG (`/api/v3/ai/incidents`):** индексация SOP и инцидентов смены с сохранением в JSONL.
+- **AI Eval Harness (`verify_ai_evals.py`):** 5 автоматизированных наборов оценок (числовые галлюцинации, `fact_id`-привязка, prompt-injection и утечки, What-If kernel delta, эмпирическое конформное покрытие ≥ 90%).
+
+### 3. Внешние интеграции: WMS Webhooks и роботы VDA 5050 ([ADR 0110](backend/docs/adr/0110-wms-webhooks-and-vda5050-fleet.md))
+- **WMS Webhooks (`/api/v3/integrations/wms/events`):** проверка `HMAC-SHA256` (`X-WMS-Signature`) и replay-окна (`X-WMS-Timestamp` ±300 с), идемпотентная дедупликация и мгновенная трансляция в `LiveShiftHub` SSE.
+- **VDA 5050 v2/v3 Fleet Adapter + AMR Emulator (`/api/v3/integrations/fleet/*`):** диспетчеризация только подтверждённых команд N-6 на `uagv/v2/<mfr>/<serial>/order`, детерминированный эмулятор `EmulatedAmrRobot`, автозавершение N-6 по `order_completed` и синхронный общефлотный Emergency Stop (`safety_state.e_stop = MANUAL`).
+
+### 4. Наблюдаемость, безопасность и мультискладской реляционный Ledger ([ADR 0109](backend/docs/adr/0109-observability-security-hardening.md), [ADR 0111](backend/docs/adr/0111-relational-immutability-outbox-and-multi-warehouse.md))
+- **Пробы и телеметрия:** `GET /health/live`, fail-closed `GET /health/ready` (отдаёт `503` при порче аудит-цепи), `GET /metrics` в формате Prometheus v0.0.4, `X-Request-ID` и JSON-логи доступа.
+- **Hardening & Auth:** RBAC (`наблюдатель` / `оператор` / `администратор`), sliding-window rate limiting (`429`), лимит тела запроса (`413`), OWASP-заголовки, отзыв токенов (`POST /api/v3/auth/logout`) и SHA-256-хешированные машинные ключи `qmk_*` (`/api/v3/auth/api-keys`).
+- **PostgreSQL 16 + SQLite WAL Ledger (`/api/v3/tenants/*`):** SQL-триггеры `BEFORE UPDATE` / `BEFORE DELETE` (неизменяемость таблиц аудита на уровне СУБД), Transactional Outbox с ретраями и `pg_notify`, а также изолированный per-tenant E-STOP.
+
+---
+
+## Быстрый старт
+
+### Локальная разработка (Windows / PowerShell 7 + Node.js 22.12+ + [uv](https://docs.astral.sh/uv/))
+
+```powershell
+# Полный стек (Backend API :8000 + Frontend Vite :5173)
+./dev.ps1
 ```
 
-Оба участника читают ТЗ → контракты → план 48 часов. Тилек затем читает документы 03 и 07 и собирает большую сцену из простых блоков по новой геометрии. Арман начинает с контрактов и приёмки, затем реализует полный цикл с конечной вместимостью конвейеров, упаковки и отгрузки.
+Только Backend V3:
 
-В первый час согласовать `schema_version=2.0`, `layout_version=qoima-72x48-v2`, ресурсы и события. `analytical_fixture.json` содержит ожидаемые числа, а не экспорт готового движка. Старый `hand_checked_run` не подходит как итоговый runtime для 200 SKU.
+```bash
+cd backend
+uv run python -m app.api --host 127.0.0.1 --port 8000 --store-root ./artifacts/api
+```
 
-Для слабой видеокарты: один viewport с переключением A/B, instancing стеллажей и коробок, дальние LOD, отключённые тени и постэффекты. Размеры, 24 сотрудника и расчётный поток сохраняются. [InstancedMesh](https://threejs.org/docs/pages/InstancedMesh.html) повторяет общую geometry/material с разными transforms; обычное клонирование GLB этого не гарантирует.
+### Docker: Production стек (Backend V3 + PostgreSQL 16)
 
-## Что готово и что предстоит
+```bash
+docker compose up -d
+```
 
-Новый layout материализован: 184 узла, 205 рёбер, 288 стеллажей, 864 адреса и 179 конвейерных ячеек. Подготовлены 24 сотрудника, пример 600 партий с 600000 единицами товара, схемы и аналитическая фикстура. Проверки материалов описаны в `verification_report.json`. Аудит ZIP подтвердил пригодность отдельных прототипов; готовый master не содержит конвейеров и операционного replay.
+### Docker: Self-Hosted AI на сервере с NVIDIA GPU
 
-Предстоит реализовать массовое движение, конечные очереди и прогноз для 200 синтетических SKU; измерить FPS, пропускную способность и эффект плана. Обновление ТЗ не означает, что приложение уже работает.
+```bash
+# Основной GPU-профиль (vLLM + Qwen/Qwen2.5-7B-Instruct + XGrammar + Backend AI)
+docker compose -f docker-compose.ai.yml --profile gpu up -d
 
-## Данные и границы результатов
+# CPU fallback (Ollama)
+docker compose -f docker-compose.ai.yml --profile cpu up -d
+```
 
-Исторический UCI-срез содержит 749 частичных корзин, 1745 посещений SKU и 30399 единиц товара. Выбранные 20 SKU покрывают 3.79% посещений исходного ассортимента. Дневной HGB дал WAPE 38.957% против 38.850% у mean28; преимущества не получено. При сильном ABC и полной цене переносов планировщик v1 выбрал no-op на всех 20 днях и четырёх пятидневных окнах.
+---
 
-Эти числа относятся к старой геометрии. Новый большой сценарий 200 SKU маркируется как **synthetic**. Отдельная выгрузка 200 реальных UCI SKU ещё не подготовлена; увеличение числа видимых коробок не расширяет реальный датасет.
+## Проверки и Production Gates
 
-`tools/prepare_data.py` и `tools/qoyma_decision_probe.py` сохранены для воспроизводимости v1. Они не создают runtime v2. Исходный XLSX доступен в [официальном ZIP UCI 502](https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip); хеш и фильтры указаны в `data/data_manifest.json`.
+```bash
+cd backend
 
-В `donors/` находится исходный код визуального донора с лицензией MIT. Пользовательский 3D ZIP целиком в этот коммит не включается: документ 07 содержит аудит и план адаптации, оригинал сохранён у команды.
+# Статический анализ и строгая типизация
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync mypy app tests
 
-## Если не укладываемся
+# Валидация V3 контрактов, AI-оценок, 10 production gates и 7/7 SHA-256 golden parity
+uv run --no-sync python -m app.cli validate-contracts
+uv run --no-sync python tools/verify_ai_evals.py
+uv run --no-sync python tools/verify_production_gates.py
+uv run --no-sync python tools/verify_engine_golden.py --verify .pytest_cache/v3_engine_golden.json
 
-Сначала сокращаются LLM, сложность аватаров и материалов, второй viewport, batch picking и replenishment. Допустимы 10–15 минут того же большого потока и явно подписанный сохранённый расчёт. Основной склад не уменьшается до 20 SKU; случайно гуляющая толпа и постоянные декоративные KPI приёмку не проходят.
+# Полный набор тестов (включая CI-ограничение длины функций < 50 строк, chaos & load)
+uv run --no-sync pytest tests/test_function_length.py tests/unit/ tests/api/ tests/warehouse_builder/
+```
 
-## Схема и проверка материалов
+Фронтенд (без изменений со стороны бэкенда):
 
-![Проектная планировка большого склада](docs/large_warehouse_layout.png)
+```bash
+cd frontend && npm run build && npm run test:smoke
+```
 
-Схема показывает заданную геометрию, а не готовую 3D-сцену. Для воспроизведения проверок контрактов: установить tools/requirements-spec.txt в своё окружение и выполнить python tools/validate_spec_v2.py. Проверяются материалы и аналитическая арифметика, не работоспособность будущего симулятора.
+## Принцип честности данных
+
+Все числовые значения в ответах API, планировщике слоттинга, `What-If` и ИИ-копилоте вычисляются детерминированным ядром или сертифицированными ML-пайплайнами и проходят верификацию через `fact_guard`. При сбое или отсутствии LLM-сервера система возвращает явный статус деградации, не подменяя измерения домыслами.
+
+## Документация
+
+- Документация Backend V3: [`backend/README.md`](backend/README.md) · Решения по архитектуре (ADR 0100–0111): [`backend/docs/adr/`](backend/docs/adr/README.md)
+- Контракты V3: [`contracts/README.md`](contracts/README.md) · Фронтенд V3: [`frontend/README.md`](frontend/README.md)
+- ТЗ и спецификации: [01](01_Technical_Specification.md) · [03 3D и replay](03_3D_Scene_and_Replay.md) · [05 приёмка](05_Acceptance_and_Demo.md) · [06 данные и ML](06_Data_ML_and_Feasibility.md) · [07 миграция](07_Scale_Migration_and_Asset_Audit.md) · [08 AI и роботы](08_AI_Robotics_and_Automation.md) · [Глоссарий](GLOSSARY.md)
+- Интеграция двойника: [docs/TWIN_INTEGRATION.md](docs/TWIN_INTEGRATION.md) · Окружение: [docs/TWIN_ENVIRONMENT.md](docs/TWIN_ENVIRONMENT.md)

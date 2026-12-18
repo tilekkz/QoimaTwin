@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${QOIMA_PG_DB:-qoimatwin}
+      POSTGRES_USER: ${QOIMA_PG_USER:-qoima}
+      POSTGRES_PASSWORD: ${QOIMA_PG_PASSWORD:-qoima-secret}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./backend/migrations/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${QOIMA_PG_USER:-qoima} -d ${QOIMA_PG_DB:-qoimatwin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      QOIMA_STORE_ROOT: /var/lib/qoima
+      QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:qoima-secret@postgres:5432/qoimatwin}
+      QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
+      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:-change-me-in-production-32bytes}"
+      QOIMA_AUTH_USERS: "${QOIMA_AUTH_USERS:-}"
+      QOIMA_RATE_LIMIT_RPM: "${QOIMA_RATE_LIMIT_RPM:-600}"
+    volumes:
+      - qoima_store:/var/lib/qoima
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready').read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  qoima_store:

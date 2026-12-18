@@ -1,0 +1,78 @@
+# Self-hosted NVIDIA GPU Inference Stack for QoimaTwin V3 AI Platform
+# Usage:
+#   NVIDIA GPU (primary): docker compose -f docker-compose.ai.yml --profile gpu up -d
+#   CPU fallback:         docker compose -f docker-compose.ai.yml --profile cpu up -d
+
+services:
+  vllm:
+    image: vllm/vllm-openai:v0.7.3
+    profiles: ["gpu"]
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8001:8000"
+    environment:
+      - HF_HOME=/root/.cache/huggingface
+      - VLLM_USE_V1=1
+    command:
+      - --model
+      - Qwen/Qwen2.5-7B-Instruct
+      - --served-model-name
+      - Qwen/Qwen2.5-7B-Instruct
+      - --enable-prefix-caching
+      - --enable-chunked-prefill
+      - --guided-decoding-backend
+      - xgrammar
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - hermes
+      - --gpu-memory-utilization
+      - "0.88"
+      - --max-model-len
+      - "8192"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["cpu"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  backend-ai:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      - QOIMA_AI_PROVIDER=${QOIMA_AI_PROVIDER:-vllm}
+      - QOIMA_AI_BASE_URL=${QOIMA_AI_BASE_URL:-http://vllm:8000/v1}
+      - QOIMA_AI_MODEL=${QOIMA_AI_MODEL:-Qwen/Qwen2.5-7B-Instruct}
+      - QOIMA_AI_TIMEOUT_S=15.0
+      - QOIMA_AUTH_REQUIRED=${QOIMA_AUTH_REQUIRED:-true}
+      - QOIMA_AUTH_SECRET=${QOIMA_AUTH_SECRET:-change-me-in-production}
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000"]
+
+volumes:
+  hf_cache:
+  ollama_data:
