@@ -282,6 +282,85 @@ def _gate_ai_evals() -> dict[str, Any]:
     }
 
 
+def _gate_observability_security() -> dict[str, Any]:
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+    from app.api.auth import ROLE_ADMIN, ROLE_OPERATOR, AuthConfig, UserCredential, hash_password
+    from app.api.security import SecuritySettings
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        auth = AuthConfig(
+            secret="gate-stage9-secret",
+            users={
+                "op": UserCredential("op", ROLE_OPERATOR, hash_password("op-pass")),
+                "adm": UserCredential("adm", ROLE_ADMIN, hash_password("adm-pass")),
+            },
+        )
+        app = create_app(
+            store_root=Path(tmp_dir) / "store",
+            auth=auth,
+            security=SecuritySettings(rate_limit_rpm=50, max_body_bytes=4096),
+        )
+        client = TestClient(app)
+        live_r = client.get("/health/live")
+        ready_r = client.get("/health/ready")
+        op_token = client.post(
+            "/api/v3/auth/login", json={"username": "op", "password": "op-pass"}
+        ).json()["access_token"]
+        adm_token = client.post(
+            "/api/v3/auth/login", json={"username": "adm", "password": "adm-pass"}
+        ).json()["access_token"]
+        key_r = client.post(
+            "/api/v3/auth/api-keys",
+            json={"name": "edge-scanner", "role": ROLE_OPERATOR},
+            headers={"Authorization": f"Bearer {adm_token}"},
+        ).json()
+        key_ok = (
+            client.get("/api/v3/auth/me", headers={"X-API-Key": key_r["api_key"]}).status_code
+            == 200
+        )
+        logout_ok = (
+            client.post(
+                "/api/v3/auth/logout", headers={"Authorization": f"Bearer {op_token}"}
+            ).status_code
+            == 200
+        )
+        revoked_ok = (
+            client.get(
+                "/api/v3/auth/me", headers={"Authorization": f"Bearer {op_token}"}
+            ).status_code
+            == 401
+        )
+        metrics_r = client.get("/metrics")
+        headers_ok = (
+            live_r.headers.get("X-Content-Type-Options") == "nosniff"
+            and "X-Request-ID" in live_r.headers
+        )
+        passed = (
+            live_r.status_code == 200
+            and ready_r.status_code == 200
+            and key_ok
+            and logout_ok
+            and revoked_ok
+            and metrics_r.status_code == 200
+            and "qoima_http_requests_total" in metrics_r.text
+            and headers_ok
+        )
+    return {
+        "gate": "observability_and_security",
+        "passed": passed,
+        "detail": {
+            "live_200": live_r.status_code == 200,
+            "ready_200": ready_r.status_code == 200,
+            "api_key_auth": key_ok,
+            "token_revocation": logout_ok and revoked_ok,
+            "prometheus_metrics": "qoima_http_requests_total" in metrics_r.text,
+            "security_headers": headers_ok,
+        },
+    }
+
+
 def run_all_gates() -> dict[str, Any]:
     """Run all production verification gates and return structured result."""
     gates = [
@@ -292,6 +371,7 @@ def run_all_gates() -> dict[str, Any]:
         _gate_engine_composition(),
         _gate_v2_removed(),
         _gate_ai_evals(),
+        _gate_observability_security(),
     ]
     return {
         "passed": all(g["passed"] for g in gates),

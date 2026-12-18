@@ -11,19 +11,25 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from app.api.token_store import ApiKeyCreateRequest, TokenRevocationAndKeyStore
 from app.contracts.base import FrozenModel, NonEmptyStr
 from app.storage.canonical_json import canonical_bytes, parse_json
+
+if TYPE_CHECKING:
+    pass
 
 ROLE_VIEWER: Final[str] = "наблюдатель"
 ROLE_OPERATOR: Final[str] = "оператор"
 ROLE_ADMIN: Final[str] = "администратор"
 VALID_ROLES: Final[frozenset[str]] = frozenset({ROLE_VIEWER, ROLE_OPERATOR, ROLE_ADMIN})
-PUBLIC_PATHS: Final[frozenset[str]] = frozenset({"/health", "/api/health", "/api/v3/auth/login"})
+PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
+    {"/health", "/api/health", "/health/live", "/health/ready", "/metrics", "/api/v3/auth/login"}
+)
 
 
 class LoginRequest(FrozenModel):
@@ -144,6 +150,7 @@ def issue_token(config: AuthConfig, user: AuthUser, *, now: int | None = None) -
     payload = {
         "sub": user.username,
         "role": user.role,
+        "jti": secrets.token_hex(12),
         "iat": issued_at,
         "exp": issued_at + config.token_ttl_s,
     }
@@ -194,7 +201,36 @@ def _auth_error(status_code: int, code: str, message: str) -> JSONResponse:
     )
 
 
-def _register_auth_middleware(app: FastAPI, auth: AuthConfig) -> None:
+def _resolve_request_user(
+    request: Request, auth: AuthConfig, token_store: TokenRevocationAndKeyStore | None
+) -> tuple[AuthUser | None, str | None, str]:
+    api_key = request.headers.get("x-api-key", "").strip()
+    if api_key and token_store is not None:
+        matched = token_store.verify_api_key(api_key)
+        if matched is None:
+            return None, None, "Invalid or revoked API key"
+        return AuthUser(username=matched[0], role=matched[1]), None, ""
+    header = request.headers.get("authorization", "")
+    parts = header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None, None, "Missing bearer token"
+    raw_token = parts[1].strip()
+    if raw_token.startswith("qmk_") and token_store is not None:
+        matched = token_store.verify_api_key(raw_token)
+        if matched is None:
+            return None, None, "Invalid or revoked API key"
+        return AuthUser(username=matched[0], role=matched[1]), None, ""
+    if token_store is not None and token_store.is_token_revoked(raw_token):
+        return None, None, "Bearer token has been revoked"
+    user = verify_token(auth, raw_token)
+    if user is None:
+        return None, None, "Invalid or expired bearer token"
+    return user, raw_token, ""
+
+
+def _register_auth_middleware(
+    app: FastAPI, auth: AuthConfig, token_store: TokenRevocationAndKeyStore | None
+) -> None:
     @app.middleware("http")
     async def enforce_auth(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -202,26 +238,70 @@ def _register_auth_middleware(app: FastAPI, auth: AuthConfig) -> None:
         path = request.url.path
         if request.method == "OPTIONS" or path in PUBLIC_PATHS:
             return await call_next(request)
-        header = request.headers.get("authorization", "")
-        parts = header.split(None, 1)
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            return _auth_error(401, "unauthorized", "Missing bearer token")
-        user = verify_token(auth, parts[1].strip())
+        user, raw_token, err_msg = _resolve_request_user(request, auth, token_store)
         if user is None:
-            return _auth_error(401, "unauthorized", "Invalid or expired bearer token")
+            return _auth_error(401, "unauthorized", err_msg)
         request.state.user = user
+        request.state.raw_token = raw_token
         if request.method not in {"GET", "HEAD", "OPTIONS"} and user.role == ROLE_VIEWER:
             return _auth_error(403, "forbidden", "Viewer role is read-only")
-        if (
+        admin_only = (
             path.startswith("/api/v3/admin")
+            or path.startswith("/api/v3/auth/api-keys")
             or path == "/api/v3/control/emergency-stop/reset"
             or path == "/api/v3/ai/models/retrain"
-        ) and user.role != ROLE_ADMIN:
+        )
+        if admin_only and user.role != ROLE_ADMIN:
             return _auth_error(403, "forbidden", "Administrator role required")
         return await call_next(request)
 
 
-def attach_auth(app: FastAPI, auth: AuthConfig | None) -> None:
+def _register_token_management_routes(
+    app: FastAPI, token_store: TokenRevocationAndKeyStore | None
+) -> None:
+    @app.post("/api/v3/auth/logout")
+    async def logout(request: Request) -> Response:
+        raw_token = getattr(request.state, "raw_token", None)
+        if token_store is None or not isinstance(raw_token, str) or not raw_token:
+            return _auth_error(400, "invalid_request", "Active bearer token required for logout")
+        prefix = token_store.revoke_token(raw_token)
+        return JSONResponse({"revoked": True, "token_digest_prefix": prefix})
+
+    @app.get("/api/v3/auth/api-keys")
+    async def list_api_keys(request: Request) -> Response:
+        user = getattr(request.state, "user", None)
+        if user is not None and user.role != ROLE_ADMIN:
+            return _auth_error(403, "forbidden", "Administrator role required")
+        keys = token_store.list_api_keys() if token_store is not None else []
+        return JSONResponse({"api_keys": keys, "total": len(keys)})
+
+    @app.post("/api/v3/auth/api-keys", status_code=201)
+    async def create_api_key(body: ApiKeyCreateRequest, request: Request) -> Response:
+        user = getattr(request.state, "user", None)
+        if user is not None and user.role != ROLE_ADMIN:
+            return _auth_error(403, "forbidden", "Administrator role required")
+        if token_store is None:
+            return _auth_error(503, "auth_disabled", "Token store unavailable")
+        actor = user.username if user is not None else "admin"
+        created = token_store.create_api_key(name=body.name, role=body.role, created_by=actor)
+        return JSONResponse(created, status_code=201)
+
+    @app.delete("/api/v3/auth/api-keys/{key_id}")
+    async def revoke_api_key(key_id: str, request: Request) -> Response:
+        user = getattr(request.state, "user", None)
+        if user is not None and user.role != ROLE_ADMIN:
+            return _auth_error(403, "forbidden", "Administrator role required")
+        if token_store is None:
+            return _auth_error(503, "auth_disabled", "Token store unavailable")
+        return JSONResponse({"api_key": token_store.revoke_api_key(key_id)})
+
+
+def attach_auth(
+    app: FastAPI,
+    auth: AuthConfig | None,
+    *,
+    token_store: TokenRevocationAndKeyStore | None = None,
+) -> None:
     @app.get("/health")
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -252,5 +332,6 @@ def attach_auth(app: FastAPI, auth: AuthConfig | None) -> None:
             return {"authenticated": False, "username": None, "role": None}
         return {"authenticated": True, "username": user.username, "role": user.role}
 
+    _register_token_management_routes(app, token_store)
     if auth is not None:
-        _register_auth_middleware(app, auth)
+        _register_auth_middleware(app, auth, token_store)

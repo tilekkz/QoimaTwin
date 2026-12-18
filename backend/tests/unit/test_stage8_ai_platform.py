@@ -298,8 +298,8 @@ def test_ml_conformal_fail_closed_and_predictive_kernel_subsystem(tmp_path: Path
     idx2 = HybridIncidentIndex(rag_path)
     assert any(h.doc_id == "SOP-PERSIST-1" for h in idx2.search("diverter sensor"))
 
-    # Automated AI Eval Harness + all 7 production gates pass.
+    # Automated AI Eval Harness + all 8 production gates pass.
     assert run_all_ai_evals()["passed"] is True
     gates = run_all_gates()
     assert gates["passed"] is True
-    assert len(gates["gates"]) == 7
+    assert len(gates["gates"]) == 8

@@ -6,14 +6,22 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 
-from app.api.auth import AuthConfig, attach_auth
+from app.api.auth import VALID_ROLES, AuthConfig, attach_auth
 from app.api.context import ApiContext
 from app.api.errors import attach_error_handlers
+from app.api.observability import (
+    MetricsRegistry,
+    attach_request_telemetry_middleware,
+    register_observability_routes,
+)
 from app.api.processor import Processor, ProcessProcessor
+from app.api.security import SecuritySettings, attach_security_middleware
 from app.api.service import JobService
+from app.api.token_store import TokenRevocationAndKeyStore
 from app.settings import default_contracts_dir, repository_root
 from app.storage.artifacts import ArtifactStore
 from app.v3.advisory_log import attach_advisory_log_routes
@@ -26,7 +34,7 @@ from app.v3.registration import attach_v3_routes
 from app.warehouse_builder.api import attach_warehouse_routes
 
 
-def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> None:
+def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> tuple[Any, Any]:
     attach_warehouse_routes(app, store.root / "warehouses")
     attach_advisory_log_routes(app, store.root / "advisory-log")
     live_hub = attach_live_stream_routes(app)
@@ -38,6 +46,7 @@ def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> None:
         live_hub=live_hub,
         control_store=control_store,
     )
+    return live_hub, control_store
 
 
 def create_app(
@@ -47,6 +56,7 @@ def create_app(
     contracts_dir: Path | None = None,
     v3_inputs: Path | None = None,
     auth: AuthConfig | None = None,
+    security: SecuritySettings | None = None,
 ) -> FastAPI:
     store = ArtifactStore(store_root or repository_root() / "backend" / "artifacts" / "api")
     context = ApiContext.create(store, contracts_dir or default_contracts_dir())
@@ -67,6 +77,21 @@ def create_app(
                 await owned.close()
 
     app = FastAPI(title="QoimaTwin V3 Backend API", lifespan=lifespan)
+    _wire_app_routes_and_middlewares(
+        app, store, context, v3_inputs=v3_inputs, auth=auth, security=security
+    )
+    return app
+
+
+def _wire_app_routes_and_middlewares(
+    app: FastAPI,
+    store: ArtifactStore,
+    context: ApiContext,
+    *,
+    v3_inputs: Path | None,
+    auth: AuthConfig | None,
+    security: SecuritySettings | None,
+) -> None:
     effective_auth = (
         auth
         if auth is not None
@@ -76,13 +101,19 @@ def create_app(
             else None
         )
     )
+    token_store = TokenRevocationAndKeyStore(store.root / "auth", valid_roles=VALID_ROLES)
+    metrics = MetricsRegistry()
     attach_error_handlers(app)
-    attach_auth(app, effective_auth)
+    attach_auth(app, effective_auth, token_store=token_store)
     attach_v3_routes(app, v3_inputs)
     attach_manual_routes(app, context, v3_inputs)
     _attach_flow_routes(app, context, v3_inputs)
-    _attach_platform_routes(app, store)
-    return app
+    live_hub, control_store = _attach_platform_routes(app, store)
+    register_observability_routes(
+        app, metrics=metrics, store_root=store.root, control_store=control_store, live_hub=live_hub
+    )
+    attach_security_middleware(app, security or SecuritySettings.from_env(), metrics=metrics)
+    attach_request_telemetry_middleware(app, metrics=metrics)
 
 
 def _attach_flow_routes(app: FastAPI, context: ApiContext, source: Path | None) -> None:
