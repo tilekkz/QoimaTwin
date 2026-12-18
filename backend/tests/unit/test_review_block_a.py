@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -58,3 +59,93 @@ def test_fix1_control_estop_without_fleet_adapter(tmp_path: Path) -> None:
     assert body["active"] is True
     assert body["halted_robots"] == []
     assert body["fleet_available"] is False
+
+
+def test_fix2_estop_succeeds_when_audit_log_corrupted(tmp_path: Path) -> None:
+    store_root = tmp_path / "store"
+    app = create_app(store_root=store_root)
+    client = TestClient(app)
+
+    assert (
+        client.post(
+            "/api/v3/integrations/fleet/robots",
+            json={"manufacturer": "QoimaRobotics", "serial_number": "AMR-C1"},
+        ).status_code
+        == 201
+    )
+    created = client.post(
+        "/api/v3/control/commands",
+        json={
+            "command_type": "relocate_hu",
+            "hu_id": "HU-CORRUPT-1",
+            "from_slot_id": "A-01",
+            "to_slot_id": "B-01",
+            "actor_id": "AMR-C1",
+        },
+    )
+    assert created.status_code == 201
+
+    audit_file = store_root / "control" / "commands.jsonl"
+    audit_file.write_text(
+        audit_file.read_text(encoding="utf-8") + "{corrupted-json\n",
+        encoding="utf-8",
+    )
+
+    resp = client.post("/api/v3/control/emergency-stop", json={"reason": "sensor_trip"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["active"] is True
+    assert body["audit_ok"] is False
+    assert "QoimaRobotics/AMR-C1" in body["halted_robots"]
+    history = app.state.integrations.mqtt_bus.history("uagv/v2/QoimaRobotics/AMR-C1/instantActions")
+    assert history
+    assert client.get("/api/v3/control/emergency-stop").json()["active"] is True
+
+
+def test_fix2_estop_isolates_failing_robot_handler(tmp_path: Path) -> None:
+    app = create_app(store_root=tmp_path / "store")
+    client = TestClient(app)
+
+    for serial in ("AMR-BAD", "AMR-GOOD"):
+        assert (
+            client.post(
+                "/api/v3/integrations/fleet/robots",
+                json={"manufacturer": "QoimaRobotics", "serial_number": serial},
+            ).status_code
+            == 201
+        )
+
+    def _explode(_topic: str, _payload: dict[str, Any]) -> None:
+        raise RuntimeError("bus error")
+
+    app.state.integrations.mqtt_bus.subscribe(
+        "uagv/v2/QoimaRobotics/AMR-BAD/instantActions", _explode
+    )
+
+    resp = client.post("/api/v3/control/emergency-stop", json={"reason": "zone_breach"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["active"] is True
+    assert "QoimaRobotics/AMR-GOOD" in body["halted_robots"]
+    assert "QoimaRobotics/AMR-BAD" in body["failed_robots"]
+    good_history = app.state.integrations.mqtt_bus.history(
+        "uagv/v2/QoimaRobotics/AMR-GOOD/instantActions"
+    )
+    assert good_history
+
+
+def test_fix2_estop_is_idempotent_on_repeat_call(tmp_path: Path) -> None:
+    client = TestClient(create_app(store_root=tmp_path / "store"))
+
+    first = client.post("/api/v3/control/emergency-stop", json={"reason": "first_trip"})
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["active"] is True
+
+    second = client.post("/api/v3/control/emergency-stop", json={"reason": "second_trip"})
+    assert second.status_code == 200
+    second_body = second.json()
+    assert second_body["active"] is True
+    assert second_body["triggered_at"] == first_body["triggered_at"]
+    assert second_body["reason"] == "first_trip"
+    assert client.get("/api/v3/control/audit").json()["total"] == 1

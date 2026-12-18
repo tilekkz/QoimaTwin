@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from app.storage.canonical_json import canonical_bytes, parse_json, sha256_hex
 CONTROL_AUDIT_SCHEMA: Final[str] = "qoima.v3.control-audit.v1"
 EMERGENCY_STOP_SCHEMA: Final[str] = "qoima.v3.emergency-stop.v1"
 GENESIS_SHA256: Final[str] = "0" * 64
+logger = logging.getLogger(__name__)
 
 CommandType = Literal["relocate_hu", "dispatch_pick", "move_to_free", "swap_slots"]
 CommandStatus = Literal[
@@ -472,6 +474,35 @@ class ControlCommandStore:
         )
         return specs, cancelled_ids, aborted_ids
 
+    def _read_estop_safe(self) -> dict[str, Any]:
+        try:
+            return self._read_emergency_stop()
+        except ArtifactCorruption:
+            return _default_emergency_stop()
+
+    def _best_effort_cancel_and_audit(
+        self,
+        state: dict[str, Any],
+        *,
+        clean_reason: str,
+        actor: str,
+        actor_role: str | None,
+    ) -> tuple[list[str], list[str], bool]:
+        try:
+            events = self._read_and_verify_events()
+            commands, _ = self._rebuild_state(events)
+            specs, cancelled_ids, aborted_ids = self._collect_estop_specs(
+                commands, clean_reason=clean_reason, actor=actor, actor_role=actor_role
+            )
+            self._append_events(events, specs)
+            state["cancelled_command_ids"] = cancelled_ids
+            state["aborted_command_ids"] = aborted_ids
+            self._write_emergency_stop(state)
+            return cancelled_ids, aborted_ids, True
+        except Exception:
+            logger.exception("Emergency stop audit update failed; emergency flag remains active")
+            return [], [], False
+
     def trigger_emergency_stop(
         self,
         *,
@@ -481,12 +512,14 @@ class ControlCommandStore:
     ) -> dict[str, Any]:
         clean_reason = reason.strip()
         with self._lock:
-            events = self._read_and_verify_events()
-            commands, _ = self._rebuild_state(events)
-            specs, cancelled_ids, aborted_ids = self._collect_estop_specs(
-                commands, clean_reason=clean_reason, actor=actor, actor_role=actor_role
-            )
-            self._append_events(events, specs)
+            current = self._read_estop_safe()
+            if current.get("active") is True:
+                return {
+                    **current,
+                    "cancelled_count": len(current.get("cancelled_command_ids", [])),
+                    "aborted_count": len(current.get("aborted_command_ids", [])),
+                    "audit_ok": bool(current.get("audit_ok", True)),
+                }
             state: dict[str, Any] = {
                 "schema_version": EMERGENCY_STOP_SCHEMA,
                 "active": True,
@@ -494,18 +527,22 @@ class ControlCommandStore:
                 "triggered_by": actor,
                 "triggered_role": actor_role,
                 "reason": clean_reason,
-                "cancelled_command_ids": cancelled_ids,
-                "aborted_command_ids": aborted_ids,
+                "cancelled_command_ids": [],
+                "aborted_command_ids": [],
                 "reset_at": None,
                 "reset_by": None,
                 "reset_role": None,
                 "reset_reason": None,
             }
             self._write_emergency_stop(state)
+            cancelled_ids, aborted_ids, audit_ok = self._best_effort_cancel_and_audit(
+                state, clean_reason=clean_reason, actor=actor, actor_role=actor_role
+            )
             return {
                 **state,
                 "cancelled_count": len(cancelled_ids),
                 "aborted_count": len(aborted_ids),
+                "audit_ok": audit_ok,
             }
 
     def reset_emergency_stop(

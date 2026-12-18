@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from collections import defaultdict
@@ -15,6 +16,8 @@ from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError, InvalidInputError
 from app.v3.control_commands import ControlCommandStore
 from app.v3.live_stream import LiveShiftHub
+
+logger = logging.getLogger(__name__)
 
 EStopState = Literal["NONE", "AUTOACK", "MANUAL", "REMOTE"]
 
@@ -308,34 +311,46 @@ class Vda5050FleetAdapter:
         )
         return {"command": dispatched, "vda5050_order": order.model_dump(mode="json")}
 
-    def halt_all_robots(self, *, reason: str) -> list[str]:
-        """Broadcast VDA 5050 emergency stop instantActions to every registered robot."""
+    def _build_estop_instant_action(
+        self, manufacturer: str, serial_number: str, reason: str
+    ) -> Vda5050InstantAction:
+        return Vda5050InstantAction(
+            header_id=self._next_header(),
+            timestamp=datetime.now(UTC).isoformat(),
+            manufacturer=manufacturer,
+            serial_number=serial_number,
+            actions=(
+                Vda5050Action(
+                    action_type="emergencyStop",
+                    action_id=f"estop-{uuid.uuid4().hex[:8]}",
+                    action_parameters={"reason": reason},
+                ),
+                Vda5050Action(
+                    action_type="cancelOrder",
+                    action_id=f"cancel-{uuid.uuid4().hex[:8]}",
+                ),
+            ),
+        )
+
+    def halt_all_robots(self, *, reason: str) -> tuple[list[str], list[str]]:
+        """Broadcast VDA 5050 emergency stop instantActions, isolating per-robot errors."""
         with self._lock:
             robots = [(r["manufacturer"], r["serial_number"]) for r in self._robots.values()]
         halted: list[str] = []
+        failed: list[str] = []
         for mfr, serial in robots:
-            instant = Vda5050InstantAction(
-                header_id=self._next_header(),
-                timestamp=datetime.now(UTC).isoformat(),
-                manufacturer=mfr,
-                serial_number=serial,
-                actions=(
-                    Vda5050Action(
-                        action_type="emergencyStop",
-                        action_id=f"estop-{uuid.uuid4().hex[:8]}",
-                        action_parameters={"reason": reason},
-                    ),
-                    Vda5050Action(
-                        action_type="cancelOrder",
-                        action_id=f"cancel-{uuid.uuid4().hex[:8]}",
-                    ),
-                ),
-            )
-            self.bus.publish(
-                vda_topic(mfr, serial, "instantActions"), instant.model_dump(mode="json")
-            )
-            halted.append(f"{mfr}/{serial}")
-        return halted
+            robot_key = f"{mfr}/{serial}"
+            instant = self._build_estop_instant_action(mfr, serial, reason)
+            try:
+                self.bus.publish(
+                    vda_topic(mfr, serial, "instantActions"), instant.model_dump(mode="json")
+                )
+            except Exception:
+                logger.exception("Failed to publish VDA 5050 stop to %s", robot_key)
+                failed.append(robot_key)
+            else:
+                halted.append(robot_key)
+        return halted, failed
 
     def broadcast_emergency_stop(
         self, *, reason: str, actor: str = "operator", actor_role: str | None = None
