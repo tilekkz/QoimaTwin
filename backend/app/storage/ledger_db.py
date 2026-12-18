@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import threading
 import uuid
@@ -10,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from app.errors import AppError, InvalidInputError
 from app.storage.canonical_json import canonical_bytes, parse_json
@@ -114,6 +115,53 @@ class TenantNotFoundError(AppError):
 class TenantConflictError(AppError):
     code = "tenant_conflict"
     http_status = 409
+
+
+class LedgerBackend(Protocol):
+    """Unified relational ledger interface backed by SQLite WAL or PostgreSQL 16."""
+
+    def create_tenant(
+        self,
+        tenant_id: str,
+        name: str,
+        *,
+        region: str = "eu-central",
+        timezone: str = "UTC",
+    ) -> dict[str, Any]: ...
+
+    def list_tenants(self) -> list[dict[str, Any]]: ...
+
+    def get_tenant_emergency_stop(self, tenant_id: str) -> dict[str, Any]: ...
+
+    def set_tenant_emergency_stop(
+        self,
+        tenant_id: str,
+        *,
+        active: bool,
+        reason: str,
+        actor: str,
+        actor_role: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def append_tenant_decision(
+        self,
+        tenant_id: str,
+        *,
+        action: str,
+        plan_id: str,
+        reason: str,
+        author: str,
+    ) -> dict[str, Any]: ...
+
+    def list_outbox(
+        self, tenant_id: str | None = None, *, status: str | None = None
+    ) -> list[dict[str, Any]]: ...
+
+    def drain_outbox(
+        self, tenant_id: str, publisher: Callable[[dict[str, Any]], None], *, limit: int = 50
+    ) -> dict[str, Any]: ...
+
+    def verify_immutability_triggers(self) -> bool: ...
 
 
 def _now_iso() -> str:
@@ -575,9 +623,25 @@ class LedgerDatabase:
             conn.close()
 
 
+def open_ledger_backend(*, db_path: Path, database_url: str | None = None) -> LedgerBackend:
+    """Instantiate PostgreSQL 16 ledger when QOIMA_DATABASE_URL is set, else SQLite WAL."""
+    raw_url = database_url if database_url is not None else os.environ.get("QOIMA_DATABASE_URL", "")
+    url = raw_url.strip()
+    if not url or url.startswith("sqlite:"):
+        return LedgerDatabase(db_path)
+    if url.startswith(("postgresql://", "postgres://")):
+        from app.storage.ledger_pg import PostgresLedgerDatabase
+
+        return PostgresLedgerDatabase(url)
+    scheme = url.split(":", 1)[0]
+    raise InvalidInputError(f"Unsupported ledger database URL scheme {scheme!r}")
+
+
 __all__ = [
     "GENESIS_SHA256",
+    "LedgerBackend",
     "LedgerDatabase",
     "TenantConflictError",
     "TenantNotFoundError",
+    "open_ledger_backend",
 ]

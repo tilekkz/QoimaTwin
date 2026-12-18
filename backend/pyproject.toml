@@ -9,6 +9,7 @@ dependencies = [
     "jsonschema==4.26.0",
     "numpy==2.5.4",
     "pandas==3.1.1",
+    "psycopg[binary]>=3.3.10",
     "pydantic==2.14.3",
     "scikit-learn==1.9.1",
     "simpy==4.1.2",
@@ -52,6 +53,7 @@ addopts = "--strict-config --strict-markers -m 'not slow'"
 markers = [
     "acceptance: numbered gates from 05_Acceptance_and_Demo.md",
     "integration: complete subsystem integration",
+    "pg: PostgreSQL LedgerBackend verification (uses QOIMA_TEST_DATABASE_URL if set)",
     "property: generated state-machine tests",
     "performance: controlled benchmark runs",
     "slow: hourly simulations and other expensive checks; full CI runs include these",

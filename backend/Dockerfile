@@ -14,6 +14,7 @@ RUN uv sync --locked --no-dev
 COPY backend/app /app/backend/app
 COPY backend/tools /app/backend/tools
 COPY backend/data /app/backend/data
+COPY backend/migrations /app/backend/migrations
 COPY contracts /app/contracts
 COPY data /app/data
 
