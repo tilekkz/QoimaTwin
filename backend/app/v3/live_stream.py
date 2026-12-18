@@ -204,10 +204,62 @@ class LiveShiftHub:
                 session.subscribers.pop(sub_id, None)
 
 
-def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
-    hub = LiveShiftHub()
-    router = APIRouter(prefix="/api/v3/live/sessions", tags=["Live shift SSE"])
+def _resolve_start_seq(from_seq: int | None, last_event_id: str | None) -> int:
+    if from_seq is not None:
+        return from_seq
+    if last_event_id is None:
+        return 0
+    try:
+        parsed = int(last_event_id.strip())
+    except ValueError as exc:
+        raise InvalidInputError("Invalid Last-Event-ID header") from exc
+    if parsed < -1:
+        raise InvalidInputError("Last-Event-ID must be >= -1")
+    return parsed + 1
 
+
+async def _stream_sse_events(
+    hub: LiveShiftHub,
+    session_id: str,
+    request: Request,
+    *,
+    start_seq: int,
+    follow: bool,
+    timeout_s: float,
+    pace_speed: float,
+) -> AsyncIterator[bytes]:
+    sub_id, checkpoint, backlog, queue = hub.subscribe(session_id, start_seq)
+    sent_seq = start_seq - 1
+    prev_tick: int | None = None
+    try:
+        if start_seq == 0:
+            yield _sse_frame("checkpoint", {"checkpoint": checkpoint})
+            prev_tick = int(checkpoint["tick"])
+        for ev in backlog:
+            if ev["seq"] > sent_seq:
+                if pace_speed > 0.0 and prev_tick is not None and ev["tick"] > prev_tick:
+                    delay = min(0.25, (ev["tick"] - prev_tick) / (1_000_000.0 * pace_speed))
+                    await asyncio.sleep(delay)
+                prev_tick = int(ev["tick"])
+                sent_seq = ev["seq"]
+                yield _sse_frame("coordinator_event", ev, event_id=sent_seq)
+        if not follow:
+            return
+        while True:
+            if await request.is_disconnected():
+                return
+            try:
+                ev = await asyncio.wait_for(queue.get(), timeout=timeout_s)
+            except TimeoutError:
+                return
+            if ev["seq"] > sent_seq:
+                sent_seq = ev["seq"]
+                yield _sse_frame("coordinator_event", ev, event_id=sent_seq)
+    finally:
+        hub.unsubscribe(session_id, sub_id)
+
+
+def _register_session_crud_routes(router: APIRouter, hub: LiveShiftHub) -> None:
     @router.get("")
     async def list_sessions() -> dict[str, Any]:
         return {"sessions": hub.list_sessions()}
@@ -224,6 +276,12 @@ def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
     async def publish_events(session_id: SessionId, body: LiveEventBatch) -> dict[str, Any]:
         return hub.publish_events(session_id, body.events)
 
+
+def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
+    hub = LiveShiftHub()
+    router = APIRouter(prefix="/api/v3/live/sessions", tags=["Live shift SSE"])
+    _register_session_crud_routes(router, hub)
+
     @router.get("/{session_id}/stream")
     async def stream_events(
         session_id: SessionId,
@@ -234,53 +292,17 @@ def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
         pace_speed: Annotated[float, Query(ge=0.0, le=1000.0)] = 0.0,
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     ) -> StreamingResponse:
-        if from_seq is not None:
-            start_seq = from_seq
-        elif last_event_id is not None:
-            try:
-                parsed = int(last_event_id.strip())
-            except ValueError as exc:
-                raise InvalidInputError("Invalid Last-Event-ID header") from exc
-            if parsed < -1:
-                raise InvalidInputError("Last-Event-ID must be >= -1")
-            start_seq = parsed + 1
-        else:
-            start_seq = 0
-
-        sub_id, checkpoint, backlog, queue = hub.subscribe(session_id, start_seq)
-
-        async def event_generator() -> AsyncIterator[bytes]:
-            sent_seq = start_seq - 1
-            prev_tick: int | None = None
-            try:
-                if start_seq == 0:
-                    yield _sse_frame("checkpoint", {"checkpoint": checkpoint})
-                    prev_tick = int(checkpoint["tick"])
-                for ev in backlog:
-                    if ev["seq"] > sent_seq:
-                        if pace_speed > 0.0 and prev_tick is not None and ev["tick"] > prev_tick:
-                            delay = min(0.25, (ev["tick"] - prev_tick) / (1_000_000.0 * pace_speed))
-                            await asyncio.sleep(delay)
-                        prev_tick = int(ev["tick"])
-                        sent_seq = ev["seq"]
-                        yield _sse_frame("coordinator_event", ev, event_id=sent_seq)
-                if not follow:
-                    return
-                while True:
-                    if await request.is_disconnected():
-                        return
-                    try:
-                        ev = await asyncio.wait_for(queue.get(), timeout=timeout_s)
-                    except TimeoutError:
-                        return
-                    if ev["seq"] > sent_seq:
-                        sent_seq = ev["seq"]
-                        yield _sse_frame("coordinator_event", ev, event_id=sent_seq)
-            finally:
-                hub.unsubscribe(session_id, sub_id)
-
+        start_seq = _resolve_start_seq(from_seq, last_event_id)
         return StreamingResponse(
-            event_generator(),
+            _stream_sse_events(
+                hub,
+                session_id,
+                request,
+                start_seq=start_seq,
+                follow=follow,
+                timeout_s=timeout_s,
+                pace_speed=pace_speed,
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

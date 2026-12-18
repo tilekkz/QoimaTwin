@@ -176,76 +176,72 @@ class ControlCommandStore:
             raise ArtifactCorruption("Control command audit log integrity check failed") from exc
         return entries
 
+    @staticmethod
+    def _build_created_record(
+        cmd_id: str, payload: dict[str, Any], ts: Any, actor: Any
+    ) -> dict[str, Any]:
+        return {
+            "command_id": cmd_id,
+            "command_type": payload["command_type"],
+            "hu_id": payload["hu_id"],
+            "from_slot_id": payload["from_slot_id"],
+            "to_slot_id": payload["to_slot_id"],
+            "actor_id": payload["actor_id"],
+            "plan_id": payload.get("plan_id"),
+            "reason": payload.get("reason", ""),
+            "status": "pending",
+            "created_at": ts,
+            "created_by": actor,
+            "updated_at": ts,
+            "confirmed_at": None,
+            "confirmed_by": None,
+            "dispatched_at": None,
+            "dispatched_by": None,
+            "completed_at": None,
+            "cancelled_at": None,
+            "aborted_at": None,
+            "idempotency_key": payload.get("idempotency_key"),
+        }
+
+    def _apply_control_event(
+        self,
+        ev: dict[str, Any],
+        commands: dict[str, dict[str, Any]],
+        idempotency_index: dict[str, tuple[str, str]],
+    ) -> None:
+        ev_type, cmd_id, payload = ev.get("event_type"), ev.get("command_id"), ev.get("payload")
+        if not isinstance(payload, dict):
+            raise ArtifactCorruption("Control event payload must be an object")
+        ts, actor = ev.get("recorded_at"), ev.get("actor")
+        if ev_type == "command_created" and isinstance(cmd_id, str):
+            commands[cmd_id] = self._build_created_record(cmd_id, payload, ts, actor)
+            idem_key, payload_sha = payload.get("idempotency_key"), payload.get("payload_sha256")
+            if isinstance(idem_key, str) and isinstance(payload_sha, str):
+                idempotency_index[idem_key] = (cmd_id, payload_sha)
+            return
+        if not isinstance(cmd_id, str):
+            return
+        transitions = {
+            "command_confirmed": ("confirmed", "confirmed_at", "confirmed_by"),
+            "command_dispatched": ("dispatched", "dispatched_at", "dispatched_by"),
+            "command_completed": (payload.get("outcome", "completed"), "completed_at", None),
+            "command_cancelled": ("cancelled", "cancelled_at", None),
+            "command_aborted": ("aborted", "aborted_at", None),
+        }
+        spec = transitions.get(str(ev_type))
+        if spec is not None:
+            cmd = commands[cmd_id]
+            cmd["status"], cmd[spec[1]], cmd["updated_at"] = spec[0], ts, ts
+            if spec[2] is not None:
+                cmd[spec[2]] = actor
+
     def _rebuild_state(
         self, events: list[dict[str, Any]]
     ) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[str, str]]]:
         commands: dict[str, dict[str, Any]] = {}
         idempotency_index: dict[str, tuple[str, str]] = {}
         for ev in events:
-            ev_type = ev.get("event_type")
-            cmd_id = ev.get("command_id")
-            payload = ev.get("payload")
-            if not isinstance(payload, dict):
-                raise ArtifactCorruption("Control event payload must be an object")
-            ts = ev.get("recorded_at")
-            actor = ev.get("actor")
-
-            if ev_type == "command_created" and isinstance(cmd_id, str):
-                cmd = {
-                    "command_id": cmd_id,
-                    "command_type": payload["command_type"],
-                    "hu_id": payload["hu_id"],
-                    "from_slot_id": payload["from_slot_id"],
-                    "to_slot_id": payload["to_slot_id"],
-                    "actor_id": payload["actor_id"],
-                    "plan_id": payload.get("plan_id"),
-                    "reason": payload.get("reason", ""),
-                    "status": "pending",
-                    "created_at": ts,
-                    "created_by": actor,
-                    "updated_at": ts,
-                    "confirmed_at": None,
-                    "confirmed_by": None,
-                    "dispatched_at": None,
-                    "dispatched_by": None,
-                    "completed_at": None,
-                    "cancelled_at": None,
-                    "aborted_at": None,
-                    "idempotency_key": payload.get("idempotency_key"),
-                }
-                commands[cmd_id] = cmd
-                idem_key = payload.get("idempotency_key")
-                payload_sha = payload.get("payload_sha256")
-                if isinstance(idem_key, str) and isinstance(payload_sha, str):
-                    idempotency_index[idem_key] = (cmd_id, payload_sha)
-            elif ev_type == "command_confirmed" and isinstance(cmd_id, str):
-                cmd = commands[cmd_id]
-                cmd["status"] = "confirmed"
-                cmd["confirmed_at"] = ts
-                cmd["confirmed_by"] = actor
-                cmd["updated_at"] = ts
-            elif ev_type == "command_dispatched" and isinstance(cmd_id, str):
-                cmd = commands[cmd_id]
-                cmd["status"] = "dispatched"
-                cmd["dispatched_at"] = ts
-                cmd["dispatched_by"] = actor
-                cmd["updated_at"] = ts
-            elif ev_type == "command_completed" and isinstance(cmd_id, str):
-                cmd = commands[cmd_id]
-                cmd["status"] = payload.get("outcome", "completed")
-                cmd["completed_at"] = ts
-                cmd["updated_at"] = ts
-            elif ev_type == "command_cancelled" and isinstance(cmd_id, str):
-                cmd = commands[cmd_id]
-                cmd["status"] = "cancelled"
-                cmd["cancelled_at"] = ts
-                cmd["updated_at"] = ts
-            elif ev_type == "command_aborted" and isinstance(cmd_id, str):
-                cmd = commands[cmd_id]
-                cmd["status"] = "aborted"
-                cmd["aborted_at"] = ts
-                cmd["updated_at"] = ts
-
+            self._apply_control_event(ev, commands, idempotency_index)
         return commands, idempotency_index
 
     def _append_events(
@@ -442,6 +438,40 @@ class ControlCommandStore:
             require_estop_clear=False,
         )
 
+    def _collect_estop_specs(
+        self,
+        commands: dict[str, dict[str, Any]],
+        *,
+        clean_reason: str,
+        actor: str,
+        actor_role: str | None,
+    ) -> tuple[list[tuple[str, str | None, dict[str, Any], str, str | None]], list[str], list[str]]:
+        specs: list[tuple[str, str | None, dict[str, Any], str, str | None]] = []
+        cancelled_ids: list[str] = []
+        aborted_ids: list[str] = []
+        reason_payload = {"reason": f"emergency_stop: {clean_reason}"}
+        for cmd_id, cmd in commands.items():
+            if cmd["status"] in {"pending", "confirmed"}:
+                cancelled_ids.append(cmd_id)
+                specs.append(("command_cancelled", cmd_id, reason_payload, actor, actor_role))
+            elif cmd["status"] == "dispatched":
+                aborted_ids.append(cmd_id)
+                specs.append(("command_aborted", cmd_id, reason_payload, actor, actor_role))
+        specs.append(
+            (
+                "emergency_stop_triggered",
+                None,
+                {
+                    "reason": clean_reason,
+                    "cancelled_command_ids": cancelled_ids,
+                    "aborted_command_ids": aborted_ids,
+                },
+                actor,
+                actor_role,
+            )
+        )
+        return specs, cancelled_ids, aborted_ids
+
     def trigger_emergency_stop(
         self,
         *,
@@ -453,53 +483,14 @@ class ControlCommandStore:
         with self._lock:
             events = self._read_and_verify_events()
             commands, _ = self._rebuild_state(events)
-            specs: list[tuple[str, str | None, dict[str, Any], str, str | None]] = []
-            cancelled_ids: list[str] = []
-            aborted_ids: list[str] = []
-
-            for cmd_id, cmd in commands.items():
-                if cmd["status"] in {"pending", "confirmed"}:
-                    cancelled_ids.append(cmd_id)
-                    specs.append(
-                        (
-                            "command_cancelled",
-                            cmd_id,
-                            {"reason": f"emergency_stop: {clean_reason}"},
-                            actor,
-                            actor_role,
-                        )
-                    )
-                elif cmd["status"] == "dispatched":
-                    aborted_ids.append(cmd_id)
-                    specs.append(
-                        (
-                            "command_aborted",
-                            cmd_id,
-                            {"reason": f"emergency_stop: {clean_reason}"},
-                            actor,
-                            actor_role,
-                        )
-                    )
-
-            specs.append(
-                (
-                    "emergency_stop_triggered",
-                    None,
-                    {
-                        "reason": clean_reason,
-                        "cancelled_command_ids": cancelled_ids,
-                        "aborted_command_ids": aborted_ids,
-                    },
-                    actor,
-                    actor_role,
-                )
+            specs, cancelled_ids, aborted_ids = self._collect_estop_specs(
+                commands, clean_reason=clean_reason, actor=actor, actor_role=actor_role
             )
             self._append_events(events, specs)
-            now = _now_iso()
             state: dict[str, Any] = {
                 "schema_version": EMERGENCY_STOP_SCHEMA,
                 "active": True,
-                "triggered_at": now,
+                "triggered_at": _now_iso(),
                 "triggered_by": actor,
                 "triggered_role": actor_role,
                 "reason": clean_reason,
@@ -593,11 +584,7 @@ class ControlCommandStore:
         }
 
 
-def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
-    """Register N-6 Control Mode command lifecycle and emergency-stop endpoints."""
-    store = ControlCommandStore(root)
-    router = APIRouter(prefix="/api/v3/control", tags=["v3-control"])
-
+def _register_command_read_create_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/commands")
     async def create_control_command(
         body: ControlCommandCreate,
@@ -606,10 +593,7 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
     ) -> JSONResponse:
         actor, actor_role = _actor_identity(request)
         cmd, replayed = store.create_command(
-            body,
-            idempotency_key=idempotency_key,
-            actor=actor,
-            actor_role=actor_role,
+            body, idempotency_key=idempotency_key, actor=actor, actor_role=actor_role
         )
         return JSONResponse(
             {"idempotent_replay": replayed, "command": cmd},
@@ -624,6 +608,8 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
     async def get_control_command(command_id: str) -> dict[str, Any]:
         return store.get_command(command_id)
 
+
+def _register_confirm_dispatch_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/commands/{command_id}/confirm")
     async def confirm_control_command(
         command_id: str,
@@ -651,6 +637,10 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
                 command_id, reason=reason, actor=actor, actor_role=actor_role
             )
         }
+
+
+def _register_command_lifecycle_routes(router: APIRouter, store: ControlCommandStore) -> None:
+    _register_confirm_dispatch_routes(router, store)
 
     @router.post("/commands/{command_id}/complete")
     async def complete_control_command(
@@ -683,6 +673,8 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
             )
         }
 
+
+def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) -> None:
     @router.post("/emergency-stop")
     async def trigger_emergency_stop(
         body: EmergencyStopRequest,
@@ -713,6 +705,14 @@ def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
     async def get_control_audit() -> dict[str, Any]:
         return store.get_audit()
 
+
+def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
+    """Register N-6 Control Mode command lifecycle and emergency-stop endpoints."""
+    store = ControlCommandStore(root)
+    router = APIRouter(prefix="/api/v3/control", tags=["v3-control"])
+    _register_command_read_create_routes(router, store)
+    _register_command_lifecycle_routes(router, store)
+    _register_emergency_routes(router, store)
     app.include_router(router)
     return store
 

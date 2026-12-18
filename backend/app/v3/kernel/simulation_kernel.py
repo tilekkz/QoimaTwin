@@ -48,7 +48,12 @@ class SimulationKernel:
         ordered = tuple(subsystems)
         rev = tuple(reversed(ordered))
         self.subsystems = ordered
+        self._bind_hook_tables(ordered, rev)
+        self._init_kernel_runtime(profile, conveyor, ledger, on_tick_settled)
 
+    def _bind_hook_tables(
+        self, ordered: tuple[BaseSubsystem, ...], rev: tuple[BaseSubsystem, ...]
+    ) -> None:
         # Pre-compiled active hook tables avoid empty calls in the microsecond loop.
         self._cart_specs_h = _active(rev, "cart_specs")
         self._flow_for_order_h = _active(rev, "flow_for_order")
@@ -59,7 +64,6 @@ class SimulationKernel:
         self._may_stop_h = _active(rev, "may_stop")
         self._station_ready_h = _active(rev, "station_ready")
         self._parcel_res_h = _active(rev, "parcel_reservations")
-
         self._init_cal_h = _active(ordered, "on_initial_calendar")
         self._before_due_h = _active(rev, "on_before_finish_due")
         self._finish_due_h = _active(rev, "on_finish_due")
@@ -90,6 +94,13 @@ class SimulationKernel:
         self._observe_h = _active(ordered, "on_observe")
         self._add_ownership_h = _active(rev, "additional_whole_ownership")
 
+    def _init_kernel_runtime(
+        self,
+        profile: FlowProfile,
+        conveyor: ConveyorSource,
+        ledger: StockLedger,
+        on_tick_settled: Callable[[FlowSnapshot, int], None] | None,
+    ) -> None:
         self.profile = profile
         self.ledger = ledger
         self.workers = {a.actor_id: HumanState(a, a.home) for a in profile.actors}

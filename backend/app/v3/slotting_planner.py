@@ -182,45 +182,29 @@ def _validate_inputs(
     return skus_by_id, cells_by_id, sku_to_cell, cell_to_sku
 
 
-def plan_slotting(
-    skus: Sequence[SlottingSkuSpec],
-    cells: Sequence[SlottingCellSpec],
-    *,
-    move_cost_s: float = 30.0,
-    swap_cost_s: float = 55.0,
-    max_moves: int = 20,
-    min_net_gain_s: float = 1.0,
-) -> SlottingPlan:
-    """Plan slotting via move_to_free and swap operations with surrogate Spearman check."""
-    if move_cost_s < 0 or swap_cost_s < 0 or max_moves < 1:
-        raise InvalidInputError("Invalid slotting cost or max_moves parameter")
-
-    skus_by_id, cells_by_id, sku_to_cell, cell_to_sku = _validate_inputs(skus, cells)
-    baseline_cost = _detailed_total_cost(skus_by_id, cells_by_id, sku_to_cell)
-    current_detailed = baseline_cost
+def _compute_surrogate_spearman(
+    skus_by_id: dict[str, SlottingSkuSpec],
+    cells_by_id: dict[str, SlottingCellSpec],
+    sku_to_cell: dict[str, str],
+    cell_to_sku: dict[str, str],
+    pick_cells: list[SlottingCellSpec],
+) -> float:
+    current_detailed = _detailed_total_cost(skus_by_id, cells_by_id, sku_to_cell)
     current_surrogate = _surrogate_total_cost(skus_by_id, cells_by_id, sku_to_cell)
-
-    pick_cells = [c for c in cells if c.is_pick_face]
-    sku_ids = sorted(skus_by_id)
-
-    # Measure surrogate-vs-detailed rank fidelity across feasible single-step candidates.
     surrogate_deltas: list[float] = []
     detailed_deltas: list[float] = []
-    for sku_id in sku_ids:
+    for sku_id in sorted(skus_by_id):
         sku = skus_by_id[sku_id]
         src_cell_id = sku_to_cell[sku_id]
         for dst in pick_cells:
-            if dst.cell_id == src_cell_id:
-                continue
-            if sku.unit_volume_m3 > dst.capacity_m3:
+            if dst.cell_id == src_cell_id or sku.unit_volume_m3 > dst.capacity_m3:
                 continue
             partner_id = cell_to_sku.get(dst.cell_id)
-            if partner_id is not None:
-                partner = skus_by_id[partner_id]
-                if partner.unit_volume_m3 > cells_by_id[src_cell_id].capacity_m3:
-                    continue
-                if sku_id >= partner_id:
-                    continue
+            if partner_id is not None and (
+                skus_by_id[partner_id].unit_volume_m3 > cells_by_id[src_cell_id].capacity_m3
+                or sku_id >= partner_id
+            ):
+                continue
             trial = dict(sku_to_cell)
             trial[sku_id] = dst.cell_id
             if partner_id is not None:
@@ -231,112 +215,121 @@ def plan_slotting(
             detailed_deltas.append(
                 current_detailed - _detailed_total_cost(skus_by_id, cells_by_id, trial)
             )
+    if len(surrogate_deltas) < 2:
+        return 1.0
+    return spearman_rank_correlation(surrogate_deltas, detailed_deltas)
 
-    surrogate_spearman = (
-        spearman_rank_correlation(surrogate_deltas, detailed_deltas)
-        if len(surrogate_deltas) >= 2
-        else 1.0
+
+def _orient_swap_primary(
+    sku: SlottingSkuSpec,
+    partner: SlottingSkuSpec,
+    src_cell: SlottingCellSpec,
+    dst: SlottingCellSpec,
+) -> tuple[SlottingSkuSpec, str, str, str]:
+    if dst.travel_time_s > src_cell.travel_time_s:
+        return partner, dst.cell_id, src_cell.cell_id, sku.sku_id
+    return sku, src_cell.cell_id, dst.cell_id, partner.sku_id
+
+
+def _build_slotting_move(
+    move_type: MoveType,
+    primary_sku: SlottingSkuSpec,
+    p_from: str,
+    p_to: str,
+    swapped: str | None,
+    *,
+    gross_saving: float,
+    reloc_cost: float,
+    net_gain: float,
+) -> SlottingMove:
+    return SlottingMove(
+        move_type=move_type,
+        sku_id=primary_sku.sku_id,
+        from_cell_id=p_from,
+        to_cell_id=p_to,
+        partner_sku_id=swapped,
+        daily_picks=primary_sku.daily_picks,
+        days_of_cover=compute_days_of_cover(primary_sku.stock_units, primary_sku.daily_picks),
+        gross_saving_s=round(gross_saving, 4),
+        relocation_cost_s=round(reloc_cost, 4),
+        net_gain_s=round(net_gain, 4),
     )
 
-    chosen_moves: list[SlottingMove] = []
-    for _ in range(max_moves):
-        best_move: SlottingMove | None = None
-        best_trial: dict[str, str] | None = None
-        best_cell_map: dict[str, str] | None = None
-        best_new_cost = current_detailed
 
-        for sku_id in sku_ids:
-            sku = skus_by_id[sku_id]
-            src_cell_id = sku_to_cell[sku_id]
-            src_cell = cells_by_id[src_cell_id]
-            for dst in pick_cells:
-                if dst.cell_id == src_cell_id or sku.unit_volume_m3 > dst.capacity_m3:
-                    continue
-                partner_id = cell_to_sku.get(dst.cell_id)
-                trial_sku = dict(sku_to_cell)
-                trial_cell = dict(cell_to_sku)
+def _evaluate_candidate_move(
+    sku_id: str,
+    dst: SlottingCellSpec,
+    skus_by_id: dict[str, SlottingSkuSpec],
+    cells_by_id: dict[str, SlottingCellSpec],
+    sku_to_cell: dict[str, str],
+    cell_to_sku: dict[str, str],
+    params: dict[str, float],
+) -> tuple[SlottingMove, dict[str, str], dict[str, str], float] | None:
+    sku, src_cell_id = skus_by_id[sku_id], sku_to_cell[sku_id]
+    src_cell = cells_by_id[src_cell_id]
+    if dst.cell_id == src_cell_id or sku.unit_volume_m3 > dst.capacity_m3:
+        return None
+    partner_id = cell_to_sku.get(dst.cell_id)
+    trial_sku, trial_cell = dict(sku_to_cell), dict(cell_to_sku)
+    if partner_id is None:
+        move_type: MoveType = "move_to_free"
+        reloc_cost = params["move_cost_s"]
+        primary_sku, p_from, p_to, swapped = sku, src_cell_id, dst.cell_id, None
+        trial_sku[sku_id] = dst.cell_id
+        trial_cell.pop(src_cell_id, None)
+        trial_cell[dst.cell_id] = sku_id
+    else:
+        if sku_id >= partner_id or skus_by_id[partner_id].unit_volume_m3 > src_cell.capacity_m3:
+            return None
+        move_type, reloc_cost = "swap", params["swap_cost_s"]
+        primary_sku, p_from, p_to, swapped = _orient_swap_primary(
+            sku, skus_by_id[partner_id], src_cell, dst
+        )
+        trial_sku[sku_id], trial_sku[partner_id] = dst.cell_id, src_cell_id
+        trial_cell[dst.cell_id], trial_cell[src_cell_id] = sku_id, partner_id
+    new_cost = _detailed_total_cost(skus_by_id, cells_by_id, trial_sku)
+    gross_saving = params["current_detailed"] - new_cost
+    net_gain = gross_saving - reloc_cost
+    if net_gain < params["min_net_gain_s"]:
+        return None
+    move = _build_slotting_move(
+        move_type,
+        primary_sku,
+        p_from,
+        p_to,
+        swapped,
+        gross_saving=gross_saving,
+        reloc_cost=reloc_cost,
+        net_gain=net_gain,
+    )
+    return move, trial_sku, trial_cell, new_cost
 
-                if partner_id is None:
-                    move_type: MoveType = "move_to_free"
-                    reloc_cost = move_cost_s
-                    trial_sku[sku_id] = dst.cell_id
-                    trial_cell.pop(src_cell_id, None)
-                    trial_cell[dst.cell_id] = sku_id
-                else:
-                    if sku_id >= partner_id:
-                        continue
-                    partner = skus_by_id[partner_id]
-                    if partner.unit_volume_m3 > src_cell.capacity_m3:
-                        continue
-                    # Orient primary sku_id to the faster SKU moving into the lower-travel cell.
-                    if dst.travel_time_s > src_cell.travel_time_s:
-                        primary_sku, primary_from, primary_to, swapped_partner = (
-                            partner,
-                            dst.cell_id,
-                            src_cell_id,
-                            sku_id,
-                        )
-                    else:
-                        primary_sku, primary_from, primary_to, swapped_partner = (
-                            sku,
-                            src_cell_id,
-                            dst.cell_id,
-                            partner_id,
-                        )
-                    move_type = "swap"
-                    reloc_cost = swap_cost_s
-                    trial_sku[sku_id] = dst.cell_id
-                    trial_sku[partner_id] = src_cell_id
-                    trial_cell[dst.cell_id] = sku_id
-                    trial_cell[src_cell_id] = partner_id
 
-                new_cost = _detailed_total_cost(skus_by_id, cells_by_id, trial_sku)
-                gross_saving = current_detailed - new_cost
-                net_gain = gross_saving - reloc_cost
-                if net_gain < min_net_gain_s:
-                    continue
-                if best_move is not None and net_gain <= best_move.net_gain_s:
-                    continue
+def _find_best_step(
+    skus_by_id: dict[str, SlottingSkuSpec],
+    cells_by_id: dict[str, SlottingCellSpec],
+    sku_to_cell: dict[str, str],
+    cell_to_sku: dict[str, str],
+    pick_cells: list[SlottingCellSpec],
+    **kwargs: float,
+) -> tuple[SlottingMove, dict[str, str], dict[str, str], float] | None:
+    best: tuple[SlottingMove, dict[str, str], dict[str, str], float] | None = None
+    for sku_id in sorted(skus_by_id):
+        for dst in pick_cells:
+            cand = _evaluate_candidate_move(
+                sku_id, dst, skus_by_id, cells_by_id, sku_to_cell, cell_to_sku, kwargs
+            )
+            if cand is not None and (best is None or cand[0].net_gain_s > best[0].net_gain_s):
+                best = cand
+    return best
 
-                if move_type == "move_to_free":
-                    best_move = SlottingMove(
-                        move_type="move_to_free",
-                        sku_id=sku_id,
-                        from_cell_id=src_cell_id,
-                        to_cell_id=dst.cell_id,
-                        partner_sku_id=None,
-                        daily_picks=sku.daily_picks,
-                        days_of_cover=compute_days_of_cover(sku.stock_units, sku.daily_picks),
-                        gross_saving_s=round(gross_saving, 4),
-                        relocation_cost_s=round(reloc_cost, 4),
-                        net_gain_s=round(net_gain, 4),
-                    )
-                else:
-                    best_move = SlottingMove(
-                        move_type="swap",
-                        sku_id=primary_sku.sku_id,
-                        from_cell_id=primary_from,
-                        to_cell_id=primary_to,
-                        partner_sku_id=swapped_partner,
-                        daily_picks=primary_sku.daily_picks,
-                        days_of_cover=compute_days_of_cover(
-                            primary_sku.stock_units, primary_sku.daily_picks
-                        ),
-                        gross_saving_s=round(gross_saving, 4),
-                        relocation_cost_s=round(reloc_cost, 4),
-                        net_gain_s=round(net_gain, 4),
-                    )
-                best_trial = trial_sku
-                best_cell_map = trial_cell
-                best_new_cost = new_cost
 
-        if best_move is None or best_trial is None or best_cell_map is None:
-            break
-        chosen_moves.append(best_move)
-        sku_to_cell = best_trial
-        cell_to_sku = best_cell_map
-        current_detailed = best_new_cost
-
+def _build_slotting_outcome(
+    chosen_moves: list[SlottingMove],
+    surrogate_spearman: float,
+    baseline_cost: float,
+    current_detailed: float,
+) -> SlottingPlan:
     if not chosen_moves:
         return SlottingPlan(
             status="no-op",
@@ -351,24 +344,61 @@ def plan_slotting(
             planned_cost_s=round(baseline_cost, 4),
             reason="No move or swap exceeds relocation cost",
         )
-
-    total_gross = round(sum(m.gross_saving_s for m in chosen_moves), 4)
-    total_cost = round(sum(m.relocation_cost_s for m in chosen_moves), 4)
-    total_net = round(sum(m.net_gain_s for m in chosen_moves), 4)
-    free_count = sum(1 for m in chosen_moves if m.move_type == "move_to_free")
-    swap_count = sum(1 for m in chosen_moves if m.move_type == "swap")
+    free_cnt = sum(1 for m in chosen_moves if m.move_type == "move_to_free")
+    swap_cnt = sum(1 for m in chosen_moves if m.move_type == "swap")
     return SlottingPlan(
         status="planned",
         moves=tuple(chosen_moves),
-        move_to_free_count=free_count,
-        swap_count=swap_count,
+        move_to_free_count=free_cnt,
+        swap_count=swap_cnt,
         surrogate_spearman=surrogate_spearman,
-        total_gross_saving_s=total_gross,
-        total_relocation_cost_s=total_cost,
-        total_net_gain_s=total_net,
+        total_gross_saving_s=round(sum(m.gross_saving_s for m in chosen_moves), 4),
+        total_relocation_cost_s=round(sum(m.relocation_cost_s for m in chosen_moves), 4),
+        total_net_gain_s=round(sum(m.net_gain_s for m in chosen_moves), 4),
         baseline_cost_s=round(baseline_cost, 4),
         planned_cost_s=round(current_detailed, 4),
-        reason=f"Selected {free_count} move_to_free and {swap_count} swap operations",
+        reason=f"Selected {free_cnt} move_to_free and {swap_cnt} swap operations",
+    )
+
+
+def plan_slotting(
+    skus: Sequence[SlottingSkuSpec],
+    cells: Sequence[SlottingCellSpec],
+    *,
+    move_cost_s: float = 30.0,
+    swap_cost_s: float = 55.0,
+    max_moves: int = 20,
+    min_net_gain_s: float = 1.0,
+) -> SlottingPlan:
+    """Plan slotting via move_to_free and swap operations with surrogate Spearman check."""
+    if move_cost_s < 0 or swap_cost_s < 0 or max_moves < 1:
+        raise InvalidInputError("Invalid slotting cost or max_moves parameter")
+    skus_by_id, cells_by_id, sku_to_cell, cell_to_sku = _validate_inputs(skus, cells)
+    baseline_cost = _detailed_total_cost(skus_by_id, cells_by_id, sku_to_cell)
+    current_detailed = baseline_cost
+    pick_cells = [c for c in cells if c.is_pick_face]
+    surrogate_spearman = _compute_surrogate_spearman(
+        skus_by_id, cells_by_id, sku_to_cell, cell_to_sku, pick_cells
+    )
+    chosen_moves: list[SlottingMove] = []
+    for _ in range(max_moves):
+        step = _find_best_step(
+            skus_by_id,
+            cells_by_id,
+            sku_to_cell,
+            cell_to_sku,
+            pick_cells,
+            current_detailed=current_detailed,
+            move_cost_s=move_cost_s,
+            swap_cost_s=swap_cost_s,
+            min_net_gain_s=min_net_gain_s,
+        )
+        if step is None:
+            break
+        chosen_moves.append(step[0])
+        sku_to_cell, cell_to_sku, current_detailed = step[1], step[2], step[3]
+    return _build_slotting_outcome(
+        chosen_moves, surrogate_spearman, baseline_cost, current_detailed
     )
 
 

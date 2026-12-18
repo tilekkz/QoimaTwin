@@ -66,6 +66,10 @@ class CoordinatorEngine:
     ) -> None:
         validate_profile(profile)
         validate_resources(profile, conveyor)
+        self._init_coordinator_state(profile)
+        self._init_coordinator_kernel(profile, conveyor, on_tick_settled, extra_subsystems)
+
+    def _init_coordinator_state(self, profile: CoordinatorProfile) -> None:
         self.unit_profiles = order_views(profile)
         self.unit_states: dict[str, UnitState] = {}
         self.coordinator = profile
@@ -87,6 +91,13 @@ class CoordinatorEngine:
         self.resource_tick: int | None = 0
         self.was_idle = True
 
+    def _init_coordinator_kernel(
+        self,
+        profile: CoordinatorProfile,
+        conveyor: ConveyorSource,
+        on_tick_settled: Callable[[FlowSnapshot, int], None] | None,
+        extra_subsystems: Sequence[BaseSubsystem],
+    ) -> None:
         ledger = (
             validate_whole_flow(profile.world, conveyor)
             if profile.unit_resources is None

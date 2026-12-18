@@ -93,27 +93,7 @@ def _collect_points(outcome: dict[str, Any]) -> list[tuple[int, dict[str, Any], 
     return [(tick, pt, roles) for tick, (pt, roles) in sorted(points.items())]
 
 
-def write_compact_coordinator_run(
-    run: dict[str, Any],
-    out_dir: Path,
-    *,
-    inputs: bytes,
-    shared_inputs_dir: Path,
-    keyframe_every: int = 10,
-) -> dict[str, Any]:
-    """Write a V3 coordinator run with deduplicated gzipped inputs and delta snapshots."""
-    if keyframe_every < 1:
-        raise ValueError("keyframe_every must be >= 1")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    shared = SharedInputsStore(shared_inputs_dir)
-    input_ref = shared.put_inputs(inputs)
-
-    outcome = run["outcome"]
-    events_dir = out_dir / "events"
-    snapshots_dir = out_dir / "snapshots"
-    events_dir.mkdir(parents=True, exist_ok=True)
-    snapshots_dir.mkdir(parents=True, exist_ok=True)
-
+def _write_event_chunks(outcome: dict[str, Any], out_dir: Path) -> list[dict[str, Any]]:
     groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for event in outcome["events"]:
         groups[event["tick"] // EVENT_CHUNK_TICKS].append(event)
@@ -135,7 +115,12 @@ def write_compact_coordinator_run(
                 "last_seq": rows[-1]["seq"],
             }
         )
+    return event_chunks
 
+
+def _write_snapshot_chunks(
+    outcome: dict[str, Any], out_dir: Path, keyframe_every: int
+) -> list[dict[str, Any]]:
     snapshot_chunks: list[dict[str, Any]] = []
     prev_point: dict[str, Any] | None = None
     last_keyframe_tick: int | None = None
@@ -145,9 +130,7 @@ def write_compact_coordinator_run(
         rel = f"snapshots/{tick:016d}.json.gz"
         if is_full:
             payload: dict[str, Any] = {"encoding": "full", "snapshot": point}
-            encoding = "full"
-            base_tick = None
-            last_keyframe_tick = tick
+            encoding, base_tick, last_keyframe_tick = "full", None, tick
         else:
             assert prev_point is not None
             payload = {
@@ -155,8 +138,7 @@ def write_compact_coordinator_run(
                 "base_tick": prev_point["tick"],
                 "delta": diff_snapshot(prev_point, point),
             }
-            encoding = "delta"
-            base_tick = prev_point["tick"]
+            encoding, base_tick = "delta", prev_point["tick"]
         raw = canonical_bytes(payload)
         gz = gzip.compress(raw, compresslevel=6)
         (out_dir / rel).write_bytes(gz)
@@ -174,7 +156,25 @@ def write_compact_coordinator_run(
             }
         )
         prev_point = point
+    return snapshot_chunks
 
+
+def write_compact_coordinator_run(
+    run: dict[str, Any],
+    out_dir: Path,
+    *,
+    inputs: bytes,
+    shared_inputs_dir: Path,
+    keyframe_every: int = 10,
+) -> dict[str, Any]:
+    """Write a V3 coordinator run with deduplicated gzipped inputs and delta snapshots."""
+    if keyframe_every < 1:
+        raise ValueError("keyframe_every must be >= 1")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    input_ref = SharedInputsStore(shared_inputs_dir).put_inputs(inputs)
+    outcome = run["outcome"]
+    (out_dir / "events").mkdir(parents=True, exist_ok=True)
+    (out_dir / "snapshots").mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {
         "schema_version": COMPACT_BUNDLE_VERSION,
         "run_id": run["run_id"],
@@ -182,8 +182,8 @@ def write_compact_coordinator_run(
         "input_hash": run["input_hash"],
         "registry_common_hash": run["registry_common_hash"],
         "shared_inputs": input_ref,
-        "event_chunks": event_chunks,
-        "snapshot_chunks": snapshot_chunks,
+        "event_chunks": _write_event_chunks(outcome, out_dir),
+        "snapshot_chunks": _write_snapshot_chunks(outcome, out_dir, keyframe_every),
     }
     (out_dir / "compact-manifest.json").write_bytes(canonical_bytes(manifest))
     return manifest

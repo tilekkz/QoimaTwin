@@ -138,6 +138,49 @@ def _sample_bimodal_arrivals(
     return tuple(int(v) for v in times.tolist()), morning_count, afternoon_count
 
 
+def _generate_sku_series(
+    idx: int,
+    cfg: DemandGenerationConfig,
+    rng: np.random.Generator,
+) -> tuple[SkuDemandSeries, int, int]:
+    abc = _assign_abc_class(idx, cfg.n_skus)
+    if abc == "A":
+        base_rate = float(rng.uniform(7.0, 15.0))
+    elif abc == "B":
+        base_rate = float(rng.uniform(2.2, 5.5))
+    else:
+        base_rate = float(rng.uniform(0.35, 1.4))
+    phase = float(rng.uniform(0.0, 2.0 * math.pi))
+    promo_lift = float(rng.uniform(1.85, 2.65))
+    counts: list[int] = []
+    promos: list[bool] = []
+    arrivals: list[tuple[int, ...]] = []
+    morning_total = 0
+    afternoon_total = 0
+    for day in range(cfg.n_days):
+        wd_factor = _WEEKDAY_MULTIPLIERS[(cfg.start_weekday + day) % 7]
+        seasonal = 1.0 + 0.16 * math.sin((2.0 * math.pi * day / 28.0) + phase)
+        is_promo = bool(rng.random() < cfg.promo_probability)
+        mean_rate = max(0.05, base_rate * wd_factor * seasonal * (promo_lift if is_promo else 1.0))
+        gamma_rate = float(rng.gamma(shape=8.0, scale=mean_rate / 8.0))
+        count = int(rng.poisson(gamma_rate))
+        day_times, m_cnt, a_cnt = _sample_bimodal_arrivals(rng, count)
+        morning_total += m_cnt
+        afternoon_total += a_cnt
+        counts.append(count)
+        promos.append(is_promo)
+        arrivals.append(day_times)
+    series = SkuDemandSeries(
+        sku_id=f"SKU-{idx + 1:03d}",
+        abc_class=abc,
+        base_rate=round(base_rate, 4),
+        daily_counts=tuple(counts),
+        promo_flags=tuple(promos),
+        intraday_arrival_seconds=tuple(arrivals),
+    )
+    return series, morning_total, afternoon_total
+
+
 def generate_realistic_demand(
     config: DemandGenerationConfig | None = None,
 ) -> DemandDataset:
@@ -148,56 +191,14 @@ def generate_realistic_demand(
     if cfg.n_days < 35:
         raise ValueError("n_days must be >= 35 for causal rolling features")
     rng = np.random.default_rng(cfg.seed)
-
     skus: list[SkuDemandSeries] = []
     total_morning = 0
     total_afternoon = 0
-
     for idx in range(cfg.n_skus):
-        abc = _assign_abc_class(idx, cfg.n_skus)
-        if abc == "A":
-            base_rate = float(rng.uniform(7.0, 15.0))
-        elif abc == "B":
-            base_rate = float(rng.uniform(2.2, 5.5))
-        else:
-            base_rate = float(rng.uniform(0.35, 1.4))
-
-        phase = float(rng.uniform(0.0, 2.0 * math.pi))
-        promo_lift = float(rng.uniform(1.85, 2.65))
-        counts: list[int] = []
-        promos: list[bool] = []
-        arrivals: list[tuple[int, ...]] = []
-
-        for day in range(cfg.n_days):
-            weekday = (cfg.start_weekday + day) % 7
-            wd_factor = _WEEKDAY_MULTIPLIERS[weekday]
-            seasonal = 1.0 + 0.16 * math.sin((2.0 * math.pi * day / 28.0) + phase)
-            is_promo = bool(rng.random() < cfg.promo_probability)
-            mean_rate = max(
-                0.05,
-                base_rate * wd_factor * seasonal * (promo_lift if is_promo else 1.0),
-            )
-            # Negative Binomial via Gamma-Poisson mixture introduces realistic overdispersion.
-            gamma_rate = float(rng.gamma(shape=8.0, scale=mean_rate / 8.0))
-            count = int(rng.poisson(gamma_rate))
-            day_times, m_cnt, a_cnt = _sample_bimodal_arrivals(rng, count)
-            total_morning += m_cnt
-            total_afternoon += a_cnt
-            counts.append(count)
-            promos.append(is_promo)
-            arrivals.append(day_times)
-
-        skus.append(
-            SkuDemandSeries(
-                sku_id=f"SKU-{idx + 1:03d}",
-                abc_class=abc,
-                base_rate=round(base_rate, 4),
-                daily_counts=tuple(counts),
-                promo_flags=tuple(promos),
-                intraday_arrival_seconds=tuple(arrivals),
-            )
-        )
-
+        series, m_cnt, a_cnt = _generate_sku_series(idx, cfg, rng)
+        skus.append(series)
+        total_morning += m_cnt
+        total_afternoon += a_cnt
     total_picks = max(1, total_morning + total_afternoon)
     return DemandDataset(
         config=cfg,
@@ -300,96 +301,80 @@ def _seasonal_naive_prediction(sku: SkuDemandSeries, origin: int, horizon: int) 
     return float(sku.daily_counts[idx])
 
 
-def evaluate_rolling_wape(
-    dataset: DemandDataset,
-    *,
-    horizons: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7),
-    origins: tuple[int, ...] | None = None,
-    n_bootstrap: int = 300,
-    seed: int = 42,
-) -> RollingEvaluationReport:
-    """Evaluate causal HGB Poisson vs seasonal naive across rolling origins (h=1..7)."""
-    n_days = dataset.config.n_days
-    max_h = max(horizons)
-    if origins is None:
+def _resolve_eval_origins(
+    n_days: int, max_h: int, origins: tuple[int, ...] | None
+) -> tuple[int, ...]:
+    if origins is not None:
+        resolved = origins
+    else:
         first_eval = max(42, n_days - 28)
         last_eval = n_days - max_h
         step = max(1, (last_eval - first_eval) // 3)
-        eval_origins = tuple(range(first_eval, last_eval + 1, step))[:4]
-    else:
-        eval_origins = origins
-
-    if not eval_origins:
+        resolved = tuple(range(first_eval, last_eval + 1, step))[:4]
+    if not resolved:
         raise ValueError("No valid rolling evaluation origins for series length")
+    return resolved
 
-    horizon_actuals: dict[int, list[float]] = {h: [] for h in horizons}
-    horizon_model_preds: dict[int, list[float]] = {h: [] for h in horizons}
-    horizon_base_preds: dict[int, list[float]] = {h: [] for h in horizons}
 
-    all_actuals: list[float] = []
-    all_model_preds: list[float] = []
-    all_base_preds: list[float] = []
-
-    for origin in eval_origins:
-        x_train: list[list[float]] = []
-        y_train: list[float] = []
-        for train_origin in range(28, origin):
-            for h in horizons:
-                target_day = train_origin + h - 1
-                if target_day >= origin:
-                    continue
-                for sku in dataset.skus:
-                    x_train.append(
-                        build_causal_features(
-                            sku,
-                            origin=train_origin,
-                            horizon=h,
-                            start_weekday=dataset.start_weekday,
-                        )
+def _fit_origin_model(
+    dataset: DemandDataset, origin: int, horizons: tuple[int, ...], seed: int
+) -> HistGradientBoostingRegressor:
+    x_train: list[list[float]] = []
+    y_train: list[float] = []
+    for train_origin in range(28, origin):
+        for h in horizons:
+            target_day = train_origin + h - 1
+            if target_day >= origin:
+                continue
+            for sku in dataset.skus:
+                x_train.append(
+                    build_causal_features(
+                        sku, origin=train_origin, horizon=h, start_weekday=dataset.start_weekday
                     )
-                    y_train.append(float(sku.daily_counts[target_day]))
+                )
+                y_train.append(float(sku.daily_counts[target_day]))
+    model = HistGradientBoostingRegressor(
+        loss="poisson",
+        max_iter=70,
+        max_depth=5,
+        learning_rate=0.08,
+        min_samples_leaf=12,
+        random_state=seed + origin,
+    )
+    model.fit(np.asarray(x_train, dtype=np.float64), np.asarray(y_train, dtype=np.float64))
+    return model
 
-        x_arr = np.asarray(x_train, dtype=np.float64)
-        y_arr = np.asarray(y_train, dtype=np.float64)
 
-        with threadpool_limits(limits=1):
-            model = HistGradientBoostingRegressor(
-                loss="poisson",
-                max_iter=70,
-                max_depth=5,
-                learning_rate=0.08,
-                min_samples_leaf=12,
-                random_state=seed + origin,
+def _score_origin_horizon(
+    model: HistGradientBoostingRegressor,
+    dataset: DemandDataset,
+    origin: int,
+    h: int,
+) -> tuple[list[float], list[float], list[float]]:
+    x_test: list[list[float]] = []
+    y_test: list[float] = []
+    base_test: list[float] = []
+    target_day = origin + h - 1
+    for sku in dataset.skus:
+        x_test.append(
+            build_causal_features(
+                sku, origin=origin, horizon=h, start_weekday=dataset.start_weekday
             )
-            model.fit(x_arr, y_arr)
+        )
+        y_test.append(float(sku.daily_counts[target_day]))
+        base_test.append(_seasonal_naive_prediction(sku, origin, h))
+    preds = np.clip(model.predict(np.asarray(x_test, dtype=np.float64)), 0.0, None)
+    return y_test, [float(p) for p in preds.tolist()], base_test
 
-            for h in horizons:
-                x_test: list[list[float]] = []
-                y_test: list[float] = []
-                base_test: list[float] = []
-                target_day = origin + h - 1
-                for sku in dataset.skus:
-                    x_test.append(
-                        build_causal_features(
-                            sku,
-                            origin=origin,
-                            horizon=h,
-                            start_weekday=dataset.start_weekday,
-                        )
-                    )
-                    y_test.append(float(sku.daily_counts[target_day]))
-                    base_test.append(_seasonal_naive_prediction(sku, origin, h))
 
-                preds = np.clip(model.predict(np.asarray(x_test, dtype=np.float64)), 0.0, None)
-                pred_list = [float(p) for p in preds.tolist()]
-                horizon_actuals[h].extend(y_test)
-                horizon_model_preds[h].extend(pred_list)
-                horizon_base_preds[h].extend(base_test)
-                all_actuals.extend(y_test)
-                all_model_preds.extend(pred_list)
-                all_base_preds.extend(base_test)
-
-    rng = np.random.default_rng(seed + 99)
+def _build_horizon_metrics(
+    horizons: tuple[int, ...],
+    horizon_actuals: dict[int, list[float]],
+    horizon_model_preds: dict[int, list[float]],
+    horizon_base_preds: dict[int, list[float]],
+    rng: np.random.Generator,
+    n_bootstrap: int,
+) -> tuple[list[HorizonMetrics], bool]:
     metrics_list: list[HorizonMetrics] = []
     beats_all = True
     for h in horizons:
@@ -416,19 +401,53 @@ def evaluate_rolling_wape(
                 sample_count=len(horizon_actuals[h]),
             )
         )
+    return metrics_list, beats_all
 
-    overall_act_np = np.asarray(all_actuals, dtype=np.float64)
-    overall_mod_np = np.asarray(all_model_preds, dtype=np.float64)
+
+def evaluate_rolling_wape(
+    dataset: DemandDataset,
+    *,
+    horizons: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7),
+    origins: tuple[int, ...] | None = None,
+    n_bootstrap: int = 300,
+    seed: int = 42,
+) -> RollingEvaluationReport:
+    """Evaluate causal HGB Poisson vs seasonal naive across rolling origins (h=1..7)."""
+    eval_origins = _resolve_eval_origins(dataset.config.n_days, max(horizons), origins)
+    h_act: dict[int, list[float]] = {h: [] for h in horizons}
+    h_mod: dict[int, list[float]] = {h: [] for h in horizons}
+    h_bas: dict[int, list[float]] = {h: [] for h in horizons}
+    all_act: list[float] = []
+    all_mod: list[float] = []
+    all_bas: list[float] = []
+    for origin in eval_origins:
+        with threadpool_limits(limits=1):
+            model = _fit_origin_model(dataset, origin, horizons, seed)
+            for h in horizons:
+                yt, yp, yb = _score_origin_horizon(model, dataset, origin, h)
+                h_act[h].extend(yt)
+                h_mod[h].extend(yp)
+                h_bas[h].extend(yb)
+                all_act.extend(yt)
+                all_mod.extend(yp)
+                all_bas.extend(yb)
+    rng = np.random.default_rng(seed + 99)
+    metrics_list, beats_all = _build_horizon_metrics(
+        horizons, h_act, h_mod, h_bas, rng, n_bootstrap
+    )
     return RollingEvaluationReport(
         horizons=tuple(metrics_list),
         origins=eval_origins,
         feature_names=FEATURE_NAMES,
         feature_count=len(FEATURE_NAMES),
         uses_one_hot_sku=False,
-        overall_model_wape=round(wape(all_actuals, all_model_preds), 6),
-        overall_baseline_wape=round(wape(all_actuals, all_base_preds), 6),
+        overall_model_wape=round(wape(all_act, all_mod), 6),
+        overall_baseline_wape=round(wape(all_act, all_bas), 6),
         overall_ci_95=_bootstrap_wape_ci(
-            overall_act_np, overall_mod_np, rng, n_bootstrap=n_bootstrap
+            np.asarray(all_act, dtype=np.float64),
+            np.asarray(all_mod, dtype=np.float64),
+            rng,
+            n_bootstrap=n_bootstrap,
         ),
         beats_baseline_all_horizons=beats_all,
     )

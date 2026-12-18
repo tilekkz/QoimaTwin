@@ -194,6 +194,31 @@ def _auth_error(status_code: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def _register_auth_middleware(app: FastAPI, auth: AuthConfig) -> None:
+    @app.middleware("http")
+    async def enforce_auth(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        path = request.url.path
+        if request.method == "OPTIONS" or path in PUBLIC_PATHS:
+            return await call_next(request)
+        header = request.headers.get("authorization", "")
+        parts = header.split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            return _auth_error(401, "unauthorized", "Missing bearer token")
+        user = verify_token(auth, parts[1].strip())
+        if user is None:
+            return _auth_error(401, "unauthorized", "Invalid or expired bearer token")
+        request.state.user = user
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and user.role == ROLE_VIEWER:
+            return _auth_error(403, "forbidden", "Viewer role is read-only")
+        if (
+            path.startswith("/api/v3/admin") or path == "/api/v3/control/emergency-stop/reset"
+        ) and user.role != ROLE_ADMIN:
+            return _auth_error(403, "forbidden", "Administrator role required")
+        return await call_next(request)
+
+
 def attach_auth(app: FastAPI, auth: AuthConfig | None) -> None:
     @app.get("/health")
     @app.get("/api/health")
@@ -225,28 +250,5 @@ def attach_auth(app: FastAPI, auth: AuthConfig | None) -> None:
             return {"authenticated": False, "username": None, "role": None}
         return {"authenticated": True, "username": user.username, "role": user.role}
 
-    if auth is None:
-        return
-
-    @app.middleware("http")
-    async def enforce_auth(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        path = request.url.path
-        if request.method == "OPTIONS" or path in PUBLIC_PATHS:
-            return await call_next(request)
-        header = request.headers.get("authorization", "")
-        parts = header.split(None, 1)
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            return _auth_error(401, "unauthorized", "Missing bearer token")
-        user = verify_token(auth, parts[1].strip())
-        if user is None:
-            return _auth_error(401, "unauthorized", "Invalid or expired bearer token")
-        request.state.user = user
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and user.role == ROLE_VIEWER:
-            return _auth_error(403, "forbidden", "Viewer role is read-only")
-        if (
-            path.startswith("/api/v3/admin") or path == "/api/v3/control/emergency-stop/reset"
-        ) and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
-        return await call_next(request)
+    if auth is not None:
+        _register_auth_middleware(app, auth)

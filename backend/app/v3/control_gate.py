@@ -50,15 +50,13 @@ class ControlGateStatus(FrozenModel):
     slotting_plan: SlottingPlan
 
 
-def evaluate_control_gate(
+def _build_gate_checks(
     ml_report: RollingEvaluationReport,
     slotting_plan: SlottingPlan,
-    thresholds: ControlGateThresholds | None = None,
-) -> ControlGateStatus:
-    """Evaluate ControlGate fail-closed predicates over ML and slotting outputs."""
-    cfg = thresholds or ControlGateThresholds()
+    cfg: ControlGateThresholds,
+) -> tuple[ControlGateCheck, ...]:
     beaten_count = sum(1 for item in ml_report.horizons if item.model_wape < item.baseline_wape)
-    checks = (
+    return (
         ControlGateCheck(
             name="ml_beats_baseline_horizons",
             passed=beaten_count >= cfg.min_beats_baseline_horizons,
@@ -84,7 +82,7 @@ def evaluate_control_gate(
             passed=slotting_plan.surrogate_spearman >= cfg.min_surrogate_spearman,
             actual=slotting_plan.surrogate_spearman,
             threshold=cfg.min_surrogate_spearman,
-            detail=(f"Surrogate vs detailed rank Spearman={slotting_plan.surrogate_spearman:.4f}"),
+            detail=f"Surrogate vs detailed rank Spearman={slotting_plan.surrogate_spearman:.4f}",
         ),
         ControlGateCheck(
             name="slotting_actionable_plan",
@@ -100,6 +98,15 @@ def evaluate_control_gate(
             ),
         ),
     )
+
+
+def evaluate_control_gate(
+    ml_report: RollingEvaluationReport,
+    slotting_plan: SlottingPlan,
+    thresholds: ControlGateThresholds | None = None,
+) -> ControlGateStatus:
+    """Evaluate ControlGate fail-closed predicates over ML and slotting outputs."""
+    checks = _build_gate_checks(ml_report, slotting_plan, thresholds or ControlGateThresholds())
     return ControlGateStatus(
         passed=all(check.passed for check in checks),
         checks=checks,

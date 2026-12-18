@@ -88,6 +88,49 @@ class AdvisoryDecisionStore:
             raise ArtifactCorruption("Advisory decision log integrity check failed") from exc
         return entries
 
+    def _build_entry(
+        self,
+        body: AdvisoryDecisionCreate,
+        *,
+        seq: int,
+        prev_sha: str,
+        clean_author: str,
+        author_role: str | None,
+    ) -> dict[str, Any]:
+        core: dict[str, Any] = {
+            "seq": seq,
+            "recorded_at": _now_iso(),
+            "author": clean_author,
+            "author_role": author_role,
+            "prev_entry_sha256": prev_sha,
+            "action": body.action,
+            "reason": body.reason.strip(),
+            "planning_id": body.planning_id,
+            "request_id": body.request_id,
+            "plan_id": body.plan_id,
+            "semantic_bundle_id": body.semantic_bundle_id,
+            "manifest_sha256": body.manifest_sha256,
+            "plan_status": body.plan_status,
+            "selection_reason": body.selection_reason,
+            "evaluation_index": body.evaluation_index,
+            "evaluation_status": body.evaluation_status,
+            "evaluation_reasons": list(body.evaluation_reasons),
+            "hu_id": body.hu_id,
+            "from_slot_id": body.from_slot_id,
+            "to_slot_id": body.to_slot_id,
+            "actor_id": body.actor_id,
+            "offer_id": body.offer_id,
+            "net_saving_ticks": body.net_saving_ticks,
+            "relocation_ticks": body.relocation_ticks,
+            "mode": "advisory",
+            "local_only": False,
+            "commands_sent": False,
+        }
+        content_sha = sha256_hex(core)
+        entry: dict[str, Any] = {**core, "entry_id": f"srv-{seq:06d}-{content_sha[:12]}"}
+        entry["entry_sha256"] = sha256_hex(entry)
+        return entry
+
     def append(
         self,
         body: AdvisoryDecisionCreate,
@@ -105,43 +148,14 @@ class AdvisoryDecisionStore:
         clean_author = author.strip() or "operator"
         with self._lock:
             existing = self._read_and_verify()
-            seq = len(existing)
             prev_sha = existing[-1]["entry_sha256"] if existing else GENESIS_SHA256
-            core: dict[str, Any] = {
-                "seq": seq,
-                "recorded_at": _now_iso(),
-                "author": clean_author,
-                "author_role": author_role,
-                "prev_entry_sha256": prev_sha,
-                "action": body.action,
-                "reason": body.reason.strip(),
-                "planning_id": body.planning_id,
-                "request_id": body.request_id,
-                "plan_id": body.plan_id,
-                "semantic_bundle_id": body.semantic_bundle_id,
-                "manifest_sha256": body.manifest_sha256,
-                "plan_status": body.plan_status,
-                "selection_reason": body.selection_reason,
-                "evaluation_index": body.evaluation_index,
-                "evaluation_status": body.evaluation_status,
-                "evaluation_reasons": list(body.evaluation_reasons),
-                "hu_id": body.hu_id,
-                "from_slot_id": body.from_slot_id,
-                "to_slot_id": body.to_slot_id,
-                "actor_id": body.actor_id,
-                "offer_id": body.offer_id,
-                "net_saving_ticks": body.net_saving_ticks,
-                "relocation_ticks": body.relocation_ticks,
-                "mode": "advisory",
-                "local_only": False,
-                "commands_sent": False,
-            }
-            content_sha = sha256_hex(core)
-            entry: dict[str, Any] = {
-                **core,
-                "entry_id": f"srv-{seq:06d}-{content_sha[:12]}",
-            }
-            entry["entry_sha256"] = sha256_hex(entry)
+            entry = self._build_entry(
+                body,
+                seq=len(existing),
+                prev_sha=prev_sha,
+                clean_author=clean_author,
+                author_role=author_role,
+            )
             encoded = canonical_bytes(entry) + b"\n"
             with self.path.open("ab") as handle:
                 handle.write(encoded)
