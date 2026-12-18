@@ -41,3 +41,5 @@ jobs:
         run: uv run pytest -m "slow or not slow" -n 2 --dist loadscope --cov --cov-report=term-missing
       - name: Production readiness gates
         run: uv run python tools/verify_production_gates.py
+      - name: Verify golden engine determinism
+        run: uv run python tools/verify_engine_golden.py --verify tests/golden/engines-baseline.json
