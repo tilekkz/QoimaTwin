@@ -190,15 +190,15 @@ def verify_token(config: AuthConfig, token: str, *, now: int | None = None) -> A
     if len(parts) != 2:
         return None
     encoded_payload, encoded_sig = parts
-    expected_sig = hmac.new(
-        config.secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256
-    ).digest()
     try:
+        expected_sig = hmac.new(
+            config.secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256
+        ).digest()
         actual_sig = _b64_decode(encoded_sig)
         if not hmac.compare_digest(actual_sig, expected_sig):
             return None
         payload = parse_json(_b64_decode(encoded_payload))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnicodeEncodeError):
         return None
     if not isinstance(payload, dict):
         return None

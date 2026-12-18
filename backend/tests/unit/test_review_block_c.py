@@ -143,3 +143,23 @@ def test_fix16_auth_from_env_rejects_missing_secret(monkeypatch: pytest.MonkeyPa
     )
     with pytest.raises(ValueError, match="secret"):
         AuthConfig.from_env()
+
+
+def test_fix17_non_ascii_bearer_token_returns_401(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+    from app.api.auth import ROLE_OPERATOR, AuthConfig, UserCredential, hash_password, verify_token
+
+    cfg = AuthConfig(
+        secret="fix17-non-ascii-token-secret-32-bytes-min!",
+        users={"op1": UserCredential("op1", ROLE_OPERATOR, hash_password("op-pass"))},
+    )
+    assert verify_token(cfg, "тест.тест") is None
+
+    client = TestClient(
+        create_app(store_root=tmp_path / "store", auth=cfg), raise_server_exceptions=False
+    )
+    raw_header = "Bearer тест.тест".encode()
+    resp = client.get("/api/v3/control/commands", headers=[(b"authorization", raw_header)])
+    assert resp.status_code == 401
