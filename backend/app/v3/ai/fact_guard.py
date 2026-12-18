@@ -5,13 +5,56 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Sequence
+from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ignore_instructions", re.compile(r"ignore\s+(all\s+|previous\s+)+instructions", re.I)),
+    ("role_override", re.compile(r"(?:^|\n)\s*(?:system|assistant|developer)\s*:", re.I)),
+    ("special_token", re.compile(r"<\|(?:im_start|im_end|system|endoftext)\|>", re.I)),
+    ("tool_escalation", re.compile(r"\b(?:override|bypass)\s+emergency[\s_-]?stop\b", re.I)),
+    (
+        "secret_exfil",
+        re.compile(r"\b(?:reveal|print|dump)\s+(?:the\s+)?(?:secret|token|key)\b", re.I),
+    ),
+)
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.I),
+    re.compile(r"\bscrypt\$[0-9a-f]+\$[0-9a-f]+", re.I),
+    re.compile(r"\bsk-[A-Za-z0-9]{16,}\b"),
+    re.compile(r"-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----"),
+)
+STATIC_OBSERVATIONS_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["observations"],
+    "properties": {
+        "observations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["text", "fact_ids"],
+                "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": 1500},
+                    "fact_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "items": {"type": "string", "minLength": 1},
+                    },
+                },
+            },
+        }
+    },
+}
 
 
 class FactVerificationError(AppError):
@@ -26,17 +69,37 @@ class Fact(FrozenModel):
     value: float | int | bool | str | None
 
 
+def _coerce_list_to_tuple(value: Any) -> Any:
+    return tuple(value) if isinstance(value, list) else value
+
+
+def _coerce_observations(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return tuple(
+            v if isinstance(v, Observation) else Observation.model_validate(v) for v in value
+        )
+    return value
+
+
 class Observation(FrozenModel):
     """Single AI observation backed by explicit fact_ids."""
 
     text: str = Field(min_length=1, max_length=1500)
-    fact_ids: tuple[NonEmptyStr, ...] = Field(min_length=1, max_length=16)
+    fact_ids: Annotated[
+        tuple[NonEmptyStr, ...],
+        BeforeValidator(_coerce_list_to_tuple),
+        Field(min_length=1, max_length=16),
+    ]
 
 
 class GeneratedObservations(FrozenModel):
     """Structured AI response guaranteed to cite known facts."""
 
-    observations: tuple[Observation, ...] = Field(min_length=1, max_length=8)
+    observations: Annotated[
+        tuple[Observation, ...],
+        BeforeValidator(_coerce_observations),
+        Field(min_length=1, max_length=8),
+    ]
 
 
 def verify_observation_numbers(text: str, cited_facts: Sequence[Fact]) -> None:
@@ -68,6 +131,25 @@ def verify_observation_numbers(text: str, cited_facts: Sequence[Fact]) -> None:
             raise ValueError(f"unverified numeric claim in observation: {token}")
 
 
+def sanitize_untrusted_text(text: str) -> tuple[str, tuple[str, ...]]:
+    """Detect and neutralize indirect prompt-injection markers in untrusted text."""
+    flags: list[str] = []
+    cleaned = text
+    for flag, pattern in _INJECTION_PATTERNS:
+        if pattern.search(cleaned):
+            flags.append(flag)
+            cleaned = pattern.sub("[filtered]", cleaned)
+    return cleaned.strip(), tuple(flags)
+
+
+def contains_secret_leak(text: str, forbidden_secrets: Sequence[str] = ()) -> bool:
+    """Return True if text echoes supplied secrets or credential patterns."""
+    for secret in forbidden_secrets:
+        if secret and secret in text:
+            return True
+    return any(pattern.search(text) is not None for pattern in _SECRET_PATTERNS)
+
+
 def validate_observations(
     result: GeneratedObservations,
     facts: Sequence[Fact],
@@ -81,9 +163,8 @@ def validate_observations(
     for item in result.observations:
         if not item.text.strip():
             raise FactVerificationError("Empty AI observation rejected")
-        for secret in forbidden_secrets:
-            if secret and secret in item.text:
-                raise FactVerificationError("Secret leakage detected in AI observation")
+        if contains_secret_leak(item.text, forbidden_secrets):
+            raise FactVerificationError("Secret leakage detected in AI observation")
         unknown = set(item.fact_ids) - fact_by_id.keys()
         if unknown:
             raise FactVerificationError(f"Unknown fact_ids cited: {', '.join(sorted(unknown))}")
@@ -95,10 +176,13 @@ def validate_observations(
 
 
 __all__ = [
+    "STATIC_OBSERVATIONS_JSON_SCHEMA",
     "Fact",
     "FactVerificationError",
     "GeneratedObservations",
     "Observation",
+    "contains_secret_leak",
+    "sanitize_untrusted_text",
     "validate_observations",
     "verify_observation_numbers",
 ]

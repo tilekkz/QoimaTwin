@@ -213,7 +213,9 @@ def _register_auth_middleware(app: FastAPI, auth: AuthConfig) -> None:
         if request.method not in {"GET", "HEAD", "OPTIONS"} and user.role == ROLE_VIEWER:
             return _auth_error(403, "forbidden", "Viewer role is read-only")
         if (
-            path.startswith("/api/v3/admin") or path == "/api/v3/control/emergency-stop/reset"
+            path.startswith("/api/v3/admin")
+            or path == "/api/v3/control/emergency-stop/reset"
+            or path == "/api/v3/ai/models/retrain"
         ) and user.role != ROLE_ADMIN:
             return _auth_error(403, "forbidden", "Administrator role required")
         return await call_next(request)

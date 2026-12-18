@@ -271,6 +271,17 @@ def _gate_v2_removed() -> dict[str, Any]:
     }
 
 
+def _gate_ai_evals() -> dict[str, Any]:
+    from tools.verify_ai_evals import run_all_ai_evals
+
+    report = run_all_ai_evals()
+    return {
+        "gate": "ai_safety_and_evals",
+        "passed": bool(report["passed"]),
+        "detail": report,
+    }
+
+
 def run_all_gates() -> dict[str, Any]:
     """Run all production verification gates and return structured result."""
     gates = [
@@ -280,6 +291,7 @@ def run_all_gates() -> dict[str, Any]:
         _gate_warehouse_v3_bridge(),
         _gate_engine_composition(),
         _gate_v2_removed(),
+        _gate_ai_evals(),
     ]
     return {
         "passed": all(g["passed"] for g in gates),

@@ -17,12 +17,27 @@ from app.api.service import JobService
 from app.settings import default_contracts_dir, repository_root
 from app.storage.artifacts import ArtifactStore
 from app.v3.advisory_log import attach_advisory_log_routes
+from app.v3.ai import attach_ai_routes
 from app.v3.api_manual import attach_manual_routes
 from app.v3.control_commands import attach_control_routes
 from app.v3.control_gate import attach_control_gate_routes
 from app.v3.live_stream import attach_live_stream_routes
 from app.v3.registration import attach_v3_routes
 from app.warehouse_builder.api import attach_warehouse_routes
+
+
+def _attach_platform_routes(app: FastAPI, store: ArtifactStore) -> None:
+    attach_warehouse_routes(app, store.root / "warehouses")
+    attach_advisory_log_routes(app, store.root / "advisory-log")
+    live_hub = attach_live_stream_routes(app)
+    attach_control_gate_routes(app)
+    control_store = attach_control_routes(app, store.root / "control")
+    attach_ai_routes(
+        app,
+        store_root=store.root / "ai",
+        live_hub=live_hub,
+        control_store=control_store,
+    )
 
 
 def create_app(
@@ -66,11 +81,7 @@ def create_app(
     attach_v3_routes(app, v3_inputs)
     attach_manual_routes(app, context, v3_inputs)
     _attach_flow_routes(app, context, v3_inputs)
-    attach_warehouse_routes(app, store.root / "warehouses")
-    attach_advisory_log_routes(app, store.root / "advisory-log")
-    attach_live_stream_routes(app)
-    attach_control_gate_routes(app)
-    attach_control_routes(app, store.root / "control")
+    _attach_platform_routes(app, store)
     return app
 
 
