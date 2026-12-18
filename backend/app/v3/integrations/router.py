@@ -134,9 +134,15 @@ def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -
     async def fleet_emergency_stop(
         body: FleetEmergencyStopRequest, request: Request
     ) -> dict[str, Any]:
+        from app.v3.emergency import trigger_global_emergency_stop
+
         actor, actor_role = _actor_identity(request)
-        return ctx.fleet_adapter.broadcast_emergency_stop(
-            reason=body.reason, actor=actor, actor_role=actor_role
+        return trigger_global_emergency_stop(
+            reason=body.reason,
+            actor=actor,
+            actor_role=actor_role,
+            control_store=ctx.fleet_adapter.control_store,
+            fleet_adapter=ctx.fleet_adapter,
         )
 
 

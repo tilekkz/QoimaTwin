@@ -308,15 +308,8 @@ class Vda5050FleetAdapter:
         )
         return {"command": dispatched, "vda5050_order": order.model_dump(mode="json")}
 
-    def broadcast_emergency_stop(
-        self, *, reason: str, actor: str = "operator", actor_role: str | None = None
-    ) -> dict[str, Any]:
-        """Trigger N-6 E-STOP and broadcast VDA 5050 emergencyStop to every robot."""
-        control_state: dict[str, Any] | None = None
-        if self.control_store is not None:
-            control_state = self.control_store.trigger_emergency_stop(
-                reason=reason, actor=actor, actor_role=actor_role
-            )
+    def halt_all_robots(self, *, reason: str) -> list[str]:
+        """Broadcast VDA 5050 emergency stop instantActions to every registered robot."""
         with self._lock:
             robots = [(r["manufacturer"], r["serial_number"]) for r in self._robots.values()]
         halted: list[str] = []
@@ -342,7 +335,21 @@ class Vda5050FleetAdapter:
                 vda_topic(mfr, serial, "instantActions"), instant.model_dump(mode="json")
             )
             halted.append(f"{mfr}/{serial}")
-        return {"halted_robots": halted, "control_emergency_stop": control_state}
+        return halted
+
+    def broadcast_emergency_stop(
+        self, *, reason: str, actor: str = "operator", actor_role: str | None = None
+    ) -> dict[str, Any]:
+        """Trigger N-6 E-STOP and broadcast VDA 5050 emergencyStop to every robot."""
+        from app.v3.emergency import trigger_global_emergency_stop
+
+        return trigger_global_emergency_stop(
+            reason=reason,
+            actor=actor,
+            actor_role=actor_role,
+            control_store=self.control_store,
+            fleet_adapter=self,
+        )
 
     def list_robots(self) -> list[dict[str, Any]]:
         with self._lock:

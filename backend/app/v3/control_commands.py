@@ -680,8 +680,17 @@ def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) ->
         body: EmergencyStopRequest,
         request: Request,
     ) -> dict[str, Any]:
+        from app.v3.emergency import resolve_fleet_adapter, trigger_global_emergency_stop
+
         actor, actor_role = _actor_identity(request)
-        return store.trigger_emergency_stop(reason=body.reason, actor=actor, actor_role=actor_role)
+        fleet_adapter = resolve_fleet_adapter(request.app)
+        return trigger_global_emergency_stop(
+            reason=body.reason,
+            actor=actor,
+            actor_role=actor_role,
+            control_store=store,
+            fleet_adapter=fleet_adapter,
+        )
 
     @router.post("/emergency-stop/reset")
     async def reset_emergency_stop(
