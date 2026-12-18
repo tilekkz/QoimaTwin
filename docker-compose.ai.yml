@@ -59,9 +59,22 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   backend-ai:
     build:
       context: ./backend
+    depends_on:
+      redis:
+        condition: service_healthy
     ports:
       - "8000:8000"
     environment:
@@ -69,10 +82,12 @@ services:
       - QOIMA_AI_BASE_URL=${QOIMA_AI_BASE_URL:-http://vllm:8000/v1}
       - QOIMA_AI_MODEL=${QOIMA_AI_MODEL:-Qwen/Qwen2.5-7B-Instruct}
       - QOIMA_AI_TIMEOUT_S=15.0
+      - QOIMA_REDIS_URL=${QOIMA_REDIS_URL:-redis://redis:6379/0}
+      - QOIMA_WORKERS=${QOIMA_WORKERS:-1}
       - QOIMA_AUTH_REQUIRED=${QOIMA_AUTH_REQUIRED:-true}
       - QOIMA_AUTH_SECRET=${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}
       - QOIMA_AUTH_USERS_JSON=${QOIMA_AUTH_USERS_JSON:-}
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000"]
 
 volumes:
   hf_cache:

@@ -16,6 +16,7 @@ from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError, InvalidInputError
 from app.storage.artifacts import ArtifactCorruption
 from app.storage.canonical_json import canonical_bytes, parse_json, sha256_hex
+from app.storage.redis_state import RedisControlCoordinator
 
 CONTROL_AUDIT_SCHEMA: Final[str] = "qoima.v3.control-audit.v1"
 EMERGENCY_STOP_SCHEMA: Final[str] = "qoima.v3.emergency-stop.v1"
@@ -127,11 +128,17 @@ def _actor_identity(request: Request) -> tuple[str, str | None]:
 class ControlCommandStore:
     """Persistent hash-chained Control Mode command store and emergency stop."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        redis_coordinator: RedisControlCoordinator | None = None,
+    ) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.events_path = self.root / "commands.jsonl"
         self.emergency_path = self.root / "emergency-stop.json"
+        self.redis_coordinator = redis_coordinator
         self._lock = threading.Lock()
         self._cached_offset = 0
         self._cached_mtime_ns = -1
@@ -435,7 +442,7 @@ class ControlCommandStore:
         payload_sha = sha256_hex(payload_dict)
 
         with self._lock:
-            estop = self._read_emergency_stop()
+            estop = self._read_effective_estop()
             self._sync_cache()
 
             if normalized_key is not None and normalized_key in self._cached_idempotency:
@@ -475,7 +482,7 @@ class ControlCommandStore:
     ) -> dict[str, Any]:
         with self._lock:
             if require_estop_clear:
-                estop = self._read_emergency_stop()
+                estop = self._read_effective_estop()
                 if estop["active"]:
                     raise EmergencyStopActiveError("Control Mode locked: emergency stop is active")
             self._sync_cache()
@@ -597,11 +604,64 @@ class ControlCommandStore:
         )
         return specs, cancelled_ids, aborted_ids
 
+    def _read_effective_estop(self) -> dict[str, Any]:
+        if self.redis_coordinator is not None:
+            shared = self.redis_coordinator.read_emergency_stop()
+            if shared is not None:
+                return shared
+        return self._read_emergency_stop()
+
     def _read_estop_safe(self) -> dict[str, Any]:
         try:
-            return self._read_emergency_stop()
+            return self._read_effective_estop()
         except ArtifactCorruption:
             return _default_emergency_stop()
+
+    def _sync_estop_to_redis(self, state: dict[str, Any]) -> bool:
+        if self.redis_coordinator is None:
+            return True
+        return self.redis_coordinator.write_emergency_stop(state)
+
+    def _trigger_estop_locked(
+        self, *, clean_reason: str, actor: str, actor_role: str | None
+    ) -> dict[str, Any]:
+        current = self._read_estop_safe()
+        if current.get("active") is True:
+            return {
+                **current,
+                "cancelled_count": len(current.get("cancelled_command_ids", [])),
+                "aborted_count": len(current.get("aborted_command_ids", [])),
+                "audit_ok": bool(current.get("audit_ok", True)),
+                "redis_sync_ok": bool(current.get("redis_sync_ok", True)),
+            }
+        state: dict[str, Any] = {
+            "schema_version": EMERGENCY_STOP_SCHEMA,
+            "active": True,
+            "triggered_at": _now_iso(),
+            "triggered_by": actor,
+            "triggered_role": actor_role,
+            "reason": clean_reason,
+            "cancelled_command_ids": [],
+            "aborted_command_ids": [],
+            "reset_at": None,
+            "reset_by": None,
+            "reset_role": None,
+            "reset_reason": None,
+        }
+        self._write_emergency_stop(state)
+        redis_ok = self._sync_estop_to_redis(state)
+        cancelled_ids, aborted_ids, audit_ok = self._best_effort_cancel_and_audit(
+            state, clean_reason=clean_reason, actor=actor, actor_role=actor_role
+        )
+        if audit_ok:
+            self._sync_estop_to_redis(state)
+        return {
+            **state,
+            "cancelled_count": len(cancelled_ids),
+            "aborted_count": len(aborted_ids),
+            "audit_ok": audit_ok,
+            "redis_sync_ok": redis_ok,
+        }
 
     def _best_effort_cancel_and_audit(
         self,
@@ -634,38 +694,36 @@ class ControlCommandStore:
     ) -> dict[str, Any]:
         clean_reason = reason.strip()
         with self._lock:
-            current = self._read_estop_safe()
-            if current.get("active") is True:
-                return {
-                    **current,
-                    "cancelled_count": len(current.get("cancelled_command_ids", [])),
-                    "aborted_count": len(current.get("aborted_command_ids", [])),
-                    "audit_ok": bool(current.get("audit_ok", True)),
-                }
-            state: dict[str, Any] = {
-                "schema_version": EMERGENCY_STOP_SCHEMA,
-                "active": True,
-                "triggered_at": _now_iso(),
-                "triggered_by": actor,
-                "triggered_role": actor_role,
-                "reason": clean_reason,
-                "cancelled_command_ids": [],
-                "aborted_command_ids": [],
-                "reset_at": None,
-                "reset_by": None,
-                "reset_role": None,
-                "reset_reason": None,
-            }
-            self._write_emergency_stop(state)
-            cancelled_ids, aborted_ids, audit_ok = self._best_effort_cancel_and_audit(
-                state, clean_reason=clean_reason, actor=actor, actor_role=actor_role
-            )
-            return {
-                **state,
-                "cancelled_count": len(cancelled_ids),
-                "aborted_count": len(aborted_ids),
-                "audit_ok": audit_ok,
-            }
+            if self.redis_coordinator is None:
+                return self._trigger_estop_locked(
+                    clean_reason=clean_reason, actor=actor, actor_role=actor_role
+                )
+            with self.redis_coordinator.acquire_lock():
+                return self._trigger_estop_locked(
+                    clean_reason=clean_reason, actor=actor, actor_role=actor_role
+                )
+
+    def _reset_estop_locked(
+        self, *, clean_reason: str, actor: str, actor_role: str | None
+    ) -> dict[str, Any]:
+        current = self._read_effective_estop()
+        self._sync_cache()
+        self._append_events_cached(
+            [("emergency_stop_reset", None, {"reason": clean_reason}, actor, actor_role)]
+        )
+        updated: dict[str, Any] = {
+            **current,
+            "schema_version": EMERGENCY_STOP_SCHEMA,
+            "active": False,
+            "reset_at": _now_iso(),
+            "reset_by": actor,
+            "reset_role": actor_role,
+            "reset_reason": clean_reason,
+        }
+        self._write_emergency_stop(updated)
+        if self.redis_coordinator is not None:
+            self.redis_coordinator.clear_emergency_stop(updated)
+        return updated
 
     def reset_emergency_stop(
         self,
@@ -676,30 +734,22 @@ class ControlCommandStore:
     ) -> dict[str, Any]:
         clean_reason = reason.strip()
         with self._lock:
-            current = self._read_emergency_stop()
-            self._sync_cache()
-            self._append_events_cached(
-                [("emergency_stop_reset", None, {"reason": clean_reason}, actor, actor_role)]
-            )
-            updated: dict[str, Any] = {
-                **current,
-                "schema_version": EMERGENCY_STOP_SCHEMA,
-                "active": False,
-                "reset_at": _now_iso(),
-                "reset_by": actor,
-                "reset_role": actor_role,
-                "reset_reason": clean_reason,
-            }
-            self._write_emergency_stop(updated)
-            return updated
+            if self.redis_coordinator is None:
+                return self._reset_estop_locked(
+                    clean_reason=clean_reason, actor=actor, actor_role=actor_role
+                )
+            with self.redis_coordinator.acquire_lock():
+                return self._reset_estop_locked(
+                    clean_reason=clean_reason, actor=actor, actor_role=actor_role
+                )
 
     def get_emergency_stop_state(self) -> dict[str, Any]:
         with self._lock:
-            return self._read_emergency_stop()
+            return self._read_effective_estop()
 
     def list_commands(self, *, status: str | None = None) -> dict[str, Any]:
         with self._lock:
-            estop = self._read_emergency_stop()
+            estop = self._read_effective_estop()
             self._sync_cache()
             items = [
                 dict(cmd)
@@ -724,7 +774,7 @@ class ControlCommandStore:
 
     def get_audit(self) -> dict[str, Any]:
         with self._lock:
-            estop = self._read_emergency_stop()
+            estop = self._read_effective_estop()
             events = self._read_and_verify_events()
         head_sha = events[-1]["entry_sha256"] if events else GENESIS_SHA256
         return {
@@ -869,9 +919,14 @@ def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) ->
         return store.get_audit()
 
 
-def attach_control_routes(app: FastAPI, root: Path) -> ControlCommandStore:
+def attach_control_routes(
+    app: FastAPI,
+    root: Path,
+    *,
+    redis_coordinator: RedisControlCoordinator | None = None,
+) -> ControlCommandStore:
     """Register N-6 Control Mode command lifecycle and emergency-stop endpoints."""
-    store = ControlCommandStore(root)
+    store = ControlCommandStore(root, redis_coordinator=redis_coordinator)
     router = APIRouter(prefix="/api/v3/control", tags=["v3-control"])
     _register_command_read_create_routes(router, store)
     _register_command_lifecycle_routes(router, store)

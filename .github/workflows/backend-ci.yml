@@ -111,3 +111,33 @@ jobs:
         if: always()
         working-directory: .
         run: docker rm -f mosquitto-ci || true
+
+  redis-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run Redis multi-worker integration tests
+        env:
+          QOIMA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: uv run pytest -q -m redis

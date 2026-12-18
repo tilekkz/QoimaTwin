@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BeforeValidator
 
 from app.contracts.base import FrozenModel
+from app.storage.redis_state import RateLimiter, RedisSlidingWindowRateLimiter
 
 if TYPE_CHECKING:
     from app.api.observability import MetricsRegistry
@@ -152,10 +153,18 @@ def attach_security_middleware(
     settings: SecuritySettings | None = None,
     *,
     metrics: MetricsRegistry | None = None,
-) -> SlidingWindowRateLimiter:
+    rate_limiter: RateLimiter | None = None,
+    redis_client: Any | None = None,
+) -> RateLimiter:
     """Attach body-size guard, sliding-window rate limit, and security response headers."""
     cfg = settings or SecuritySettings.from_env()
-    limiter = SlidingWindowRateLimiter(cfg.rate_limit_rpm)
+    limiter: RateLimiter
+    if rate_limiter is not None:
+        limiter = rate_limiter
+    elif redis_client is not None:
+        limiter = RedisSlidingWindowRateLimiter(cfg.rate_limit_rpm, client=redis_client)
+    else:
+        limiter = SlidingWindowRateLimiter(cfg.rate_limit_rpm)
     trusted_networks = _parse_trusted_networks(cfg.trusted_proxies)
 
     @app.middleware("http")

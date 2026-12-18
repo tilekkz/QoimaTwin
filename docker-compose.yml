@@ -15,6 +15,16 @@ services:
       retries: 10
     restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   mosquitto:
     image: eclipse-mosquitto:2
     ports:
@@ -30,14 +40,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       mosquitto:
         condition: service_started
     ports:
       - "8000:8000"
-    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       QOIMA_STORE_ROOT: /var/lib/qoima
       QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
+      QOIMA_REDIS_URL: ${QOIMA_REDIS_URL:-redis://redis:6379/0}
+      QOIMA_WORKERS: "${QOIMA_WORKERS:-1}"
       QOIMA_MQTT_BROKER_URL: ${QOIMA_MQTT_BROKER_URL:-mqtt://mosquitto:1883}
       QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
       QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}"

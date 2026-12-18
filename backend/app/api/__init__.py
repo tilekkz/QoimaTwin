@@ -25,6 +25,11 @@ from app.api.service import JobService
 from app.api.token_store import TokenRevocationAndKeyStore
 from app.settings import default_contracts_dir, repository_root
 from app.storage.artifacts import ArtifactStore
+from app.storage.redis_state import (
+    RedisControlCoordinator,
+    open_redis_client,
+    redis_url_from_env,
+)
 from app.v3.advisory_log import attach_advisory_log_routes
 from app.v3.ai import attach_ai_routes
 from app.v3.api_manual import attach_manual_routes
@@ -55,13 +60,21 @@ def _resolve_auth_config(auth: AuthConfig | object | None) -> AuthConfig | None:
 
 
 def _attach_platform_routes(
-    app: FastAPI, store: ArtifactStore, *, wms_secret: str | None = None
+    app: FastAPI,
+    store: ArtifactStore,
+    *,
+    wms_secret: str | None = None,
+    redis_client: Any | None = None,
+    redis_url: str | None = None,
 ) -> tuple[Any, Any]:
     attach_warehouse_routes(app, store.root / "warehouses")
     attach_advisory_log_routes(app, store.root / "advisory-log")
-    live_hub = attach_live_stream_routes(app)
+    live_hub = attach_live_stream_routes(app, redis_client=redis_client, redis_url=redis_url)
     attach_control_gate_routes(app)
-    control_store = attach_control_routes(app, store.root / "control")
+    redis_coord = RedisControlCoordinator(redis_client) if redis_client is not None else None
+    control_store = attach_control_routes(
+        app, store.root / "control", redis_coordinator=redis_coord
+    )
     attach_ai_routes(
         app,
         store_root=store.root / "ai",
@@ -79,6 +92,17 @@ def _attach_platform_routes(
     return live_hub, control_store
 
 
+def _resolve_redis(
+    redis_url: str | None, redis_client: Any | None
+) -> tuple[str | None, Any | None, bool]:
+    effective_url = redis_url if redis_url is not None else redis_url_from_env()
+    if redis_client is not None:
+        return effective_url, redis_client, False
+    if effective_url:
+        return effective_url, open_redis_client(effective_url), True
+    return effective_url, None, False
+
+
 def create_app(
     store_root: Path | None = None,
     *,
@@ -88,9 +112,12 @@ def create_app(
     auth: AuthConfig | object | None = _AUTH_FROM_ENV,
     security: SecuritySettings | None = None,
     wms_secret: str | None = None,
+    redis_url: str | None = None,
+    redis_client: Any | None = None,
 ) -> FastAPI:
     store = ArtifactStore(store_root or repository_root() / "backend" / "artifacts" / "api")
     context = ApiContext.create(store, contracts_dir or default_contracts_dir())
+    effective_redis_url, effective_redis, owns_redis = _resolve_redis(redis_url, redis_client)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -107,6 +134,8 @@ def create_app(
             integrations = getattr(app.state, "integrations", None)
             if integrations is not None:
                 integrations.mqtt_bus.close()
+            if owns_redis and effective_redis is not None and hasattr(effective_redis, "close"):
+                effective_redis.close()
             if owned is not None:
                 await owned.close()
 
@@ -119,6 +148,8 @@ def create_app(
         auth=auth,
         security=security,
         wms_secret=wms_secret,
+        redis_client=effective_redis,
+        redis_url=effective_redis_url,
     )
     return app
 
@@ -132,6 +163,8 @@ def _wire_app_routes_and_middlewares(
     auth: AuthConfig | object | None,
     security: SecuritySettings | None,
     wms_secret: str | None = None,
+    redis_client: Any | None = None,
+    redis_url: str | None = None,
 ) -> None:
     effective_auth = _resolve_auth_config(auth)
     token_store = TokenRevocationAndKeyStore(store.root / "auth", valid_roles=VALID_ROLES)
@@ -141,11 +174,18 @@ def _wire_app_routes_and_middlewares(
     attach_v3_routes(app, v3_inputs)
     attach_manual_routes(app, context, v3_inputs)
     _attach_flow_routes(app, context, v3_inputs)
-    live_hub, control_store = _attach_platform_routes(app, store, wms_secret=wms_secret)
+    live_hub, control_store = _attach_platform_routes(
+        app, store, wms_secret=wms_secret, redis_client=redis_client, redis_url=redis_url
+    )
     register_observability_routes(
         app, metrics=metrics, store_root=store.root, control_store=control_store, live_hub=live_hub
     )
-    attach_security_middleware(app, security or SecuritySettings.from_env(), metrics=metrics)
+    attach_security_middleware(
+        app,
+        security or SecuritySettings.from_env(),
+        metrics=metrics,
+        redis_client=redis_client,
+    )
     attach_request_telemetry_middleware(app, metrics=metrics)
 
 
