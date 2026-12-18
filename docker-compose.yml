@@ -29,7 +29,7 @@ services:
       QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
       QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
       QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}"
-      QOIMA_AUTH_USERS: "${QOIMA_AUTH_USERS:-}"
+      QOIMA_AUTH_USERS_JSON: "${QOIMA_AUTH_USERS_JSON:-}"
       QOIMA_RATE_LIMIT_RPM: "${QOIMA_RATE_LIMIT_RPM:-600}"
     volumes:
       - qoima_store:/var/lib/qoima

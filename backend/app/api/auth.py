@@ -108,6 +108,10 @@ class AuthConfig:
         _validate_secret(self.secret)
         if self.token_ttl_s <= 0:
             raise ValueError("AuthConfig token_ttl_s must be positive")
+        if not self.users and not self.static_tokens:
+            raise ValueError(
+                "AuthConfig requires at least one user or static token (no users configured)"
+            )
         for username, cred in self.users.items():
             if cred.username != username or cred.role not in VALID_ROLES:
                 raise ValueError(f"Invalid user credential entry for {username!r}")

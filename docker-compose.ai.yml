@@ -71,6 +71,7 @@ services:
       - QOIMA_AI_TIMEOUT_S=15.0
       - QOIMA_AUTH_REQUIRED=${QOIMA_AUTH_REQUIRED:-true}
       - QOIMA_AUTH_SECRET=${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}
+      - QOIMA_AUTH_USERS_JSON=${QOIMA_AUTH_USERS_JSON:-}
     command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000"]
 
 volumes:
