@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +12,19 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import create_app
-from app.api.auth import ROLE_ADMIN, AuthConfig, UserCredential, hash_password, verify_token
+from app.api.auth import (
+    ROLE_ADMIN,
+    ROLE_OPERATOR,
+    AuthConfig,
+    UserCredential,
+    hash_password,
+    verify_token,
+)
 from app.v3.control_commands import attach_control_routes
 
 
 def test_fix1_control_estop_halts_emulated_robots(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     reg = client.post(
@@ -65,7 +74,7 @@ def test_fix1_control_estop_without_fleet_adapter(tmp_path: Path) -> None:
 
 def test_fix2_estop_succeeds_when_audit_log_corrupted(tmp_path: Path) -> None:
     store_root = tmp_path / "store"
-    app = create_app(store_root=store_root)
+    app = create_app(store_root=store_root, auth=None)
     client = TestClient(app)
 
     assert (
@@ -105,7 +114,7 @@ def test_fix2_estop_succeeds_when_audit_log_corrupted(tmp_path: Path) -> None:
 
 
 def test_fix2_estop_isolates_failing_robot_handler(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     for serial in ("AMR-BAD", "AMR-GOOD"):
@@ -137,7 +146,7 @@ def test_fix2_estop_isolates_failing_robot_handler(tmp_path: Path) -> None:
 
 
 def test_fix2_estop_is_idempotent_on_repeat_call(tmp_path: Path) -> None:
-    client = TestClient(create_app(store_root=tmp_path / "store"))
+    client = TestClient(create_app(store_root=tmp_path / "store", auth=None))
 
     first = client.post("/api/v3/control/emergency-stop", json={"reason": "first_trip"})
     assert first.status_code == 200
@@ -189,3 +198,52 @@ def test_fix3_auth_config_rejects_placeholder_and_short_secrets() -> None:
     enc_sig = base64.urlsafe_b64encode(forged_sig).rstrip(b"=").decode("ascii")
     forged_token = f"{enc_payload}.{enc_sig}"
     assert verify_token(strong_cfg, forged_token) is None
+
+
+def test_fix4_default_app_enforces_auth_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("QOIMA_AUTH_DISABLED", raising=False)
+    monkeypatch.delenv("QOIMA_AUTH_REQUIRED", raising=False)
+    monkeypatch.setenv("QOIMA_AUTH_SECRET", "default-fail-closed-secret-at-least-32-bytes!")
+    monkeypatch.setenv(
+        "QOIMA_AUTH_USERS_JSON",
+        json.dumps([{"username": "op1", "role": ROLE_OPERATOR, "password": "op-password"}]),
+    )
+    app = create_app(store_root=tmp_path / "store")
+    client = TestClient(app)
+
+    assert client.get("/api/v3/control/commands").status_code == 401
+
+
+def test_fix4_explicit_disable_logs_warning_and_blocks_anonymous_admin_ops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("QOIMA_AUTH_DISABLED", "1")
+    with caplog.at_level(logging.WARNING, logger="app.api"):
+        app = create_app(store_root=tmp_path / "store")
+    assert any("QOIMA_AUTH_DISABLED" in rec.getMessage() for rec in caplog.records)
+
+    client = TestClient(app)
+    assert client.get("/api/v3/auth/api-keys").status_code in {401, 403}
+    assert client.post(
+        "/api/v3/auth/api-keys",
+        json={"name": "edge-key", "role": ROLE_OPERATOR},
+    ).status_code in {401, 403}
+    assert client.post(
+        "/api/v3/control/emergency-stop/reset", json={"reason": "r"}
+    ).status_code in {
+        401,
+        403,
+    }
+    assert client.post("/api/v3/ai/models/retrain", json={}).status_code in {401, 403}
+    assert client.post(
+        "/api/v3/tenants", json={"tenant_id": "wh-1", "name": "Hub"}
+    ).status_code in {
+        401,
+        403,
+    }
+    assert client.post(
+        "/api/v3/tenants/wh-1/emergency-stop/reset",
+        json={"reason": "r"},
+    ).status_code in {401, 403}

@@ -29,7 +29,7 @@ def test_receipt_registration_import_is_independent_of_api_bootstrap() -> None:
 
 def test_registered_receipt_metadata_and_invalid_choices(tmp_path: Path) -> None:
     processor = HoldingProcessor()
-    with TestClient(create_app(tmp_path, processor=processor)) as client:
+    with TestClient(create_app(tmp_path, processor=processor, auth=None)) as client:
         response = client.get("/api/v3/receipt-profiles")
         assert response.status_code == 200, response.text
         metadata = response.json()["profiles"][0]

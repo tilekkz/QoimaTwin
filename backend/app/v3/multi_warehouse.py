@@ -13,6 +13,11 @@ from app.storage.ledger_db import LedgerDatabase
 from app.v3.live_stream import LiveShiftHub
 
 
+class TenantUnauthorizedError(AppError):
+    code = "unauthorized"
+    http_status = 401
+
+
 class TenantForbiddenError(AppError):
     code = "forbidden"
     http_status = 403
@@ -46,7 +51,9 @@ def _require_admin(request: Request) -> None:
     from app.api.auth import ROLE_ADMIN
 
     user = getattr(request.state, "user", None)
-    if user is not None and user.role != ROLE_ADMIN:
+    if user is None:
+        raise TenantUnauthorizedError("Authentication required")
+    if user.role != ROLE_ADMIN:
         raise TenantForbiddenError("Administrator role required")
 
 

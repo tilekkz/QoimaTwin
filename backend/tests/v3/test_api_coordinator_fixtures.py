@@ -117,7 +117,8 @@ def registered_hand_api(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Co
         patch.setattr(api_coordinator_worker, "verified_registration", lambda *args: snapshot)
         patch.setattr(api_coordinator_readers, "verified_registration", lambda *args: snapshot)
         with TestClient(
-            create_app(root / "store", processor=processor), raise_server_exceptions=False
+            create_app(root / "store", processor=processor, auth=None),
+            raise_server_exceptions=False,
         ) as client:
             body = {k: metadata[k] for k in ("profile", "layout_version", "source_revision")}
             first = client.post("/api/v3/coordinator-runs", json=body)

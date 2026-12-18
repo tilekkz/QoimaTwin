@@ -111,7 +111,8 @@ def registered_hand_whole_api(tmp_path_factory: pytest.TempPathFactory) -> Itera
         patch.setattr(api_whole_worker, "verified_registration", lambda *args: snapshot)
         patch.setattr(api_whole_readers, "verified_registration", lambda *args: snapshot)
         with TestClient(
-            create_app(root / "store", processor=processor), raise_server_exceptions=False
+            create_app(root / "store", processor=processor, auth=None),
+            raise_server_exceptions=False,
         ) as client:
             response = client.get("/api/v3/whole-profiles")
             assert response.status_code == 200, response.text

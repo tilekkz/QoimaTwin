@@ -163,7 +163,7 @@ def test_live_sse_checkpoint_events_reconnect_and_rbac(tmp_path: Path, contracts
 
 
 def test_live_sse_push_latency_under_one_second(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "store", processor=_IdleProcessor())
+    app = create_app(tmp_path / "store", processor=_IdleProcessor(), auth=None)
 
     async def _run() -> float:
         transport = httpx.ASGITransport(app=app)
@@ -241,7 +241,7 @@ def test_parallel_reads_do_not_stall_catalog_and_hash_cache_works(
         store.read_bytes("run_files", digest)
 
     # Parallel non-blocking V3 reads work concurrently while cache records hits.
-    app = create_app(tmp_path / "api_store", processor=_IdleProcessor())
+    app = create_app(tmp_path / "api_store", processor=_IdleProcessor(), auth=None)
 
     async def _measure() -> float:
         transport = httpx.ASGITransport(app=app)
@@ -387,7 +387,7 @@ def test_live_stream_pace_speed_and_cli_compact_flag(tmp_path: Path) -> None:
     assert args.output_format == "compact"
     assert args.shared_inputs == tmp_path / "shared"
 
-    app = create_app(tmp_path / "store", processor=_IdleProcessor())
+    app = create_app(tmp_path / "store", processor=_IdleProcessor(), auth=None)
     with TestClient(app) as client:
         assert (
             client.post(

@@ -21,7 +21,7 @@ def test_unrelated_routes_never_compile_whole_source(
         pytest.fail("unrelated route compiled whole source")
 
     monkeypatch.setattr(api_whole_registry, "freeze_profile", forbidden)
-    with TestClient(create_app(tmp_path, processor=HoldingProcessor())) as client:
+    with TestClient(create_app(tmp_path, processor=HoldingProcessor(), auth=None)) as client:
         assert client.get("/openapi.json").status_code == 200
 
 

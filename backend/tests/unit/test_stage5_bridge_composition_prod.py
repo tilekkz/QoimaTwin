@@ -91,7 +91,7 @@ def _demo_warehouse_payload(wid: str = "bridge-demo") -> dict[str, Any]:
 
 
 def test_warehouse_v3_bridge_and_slotting_preview_endpoints(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     create_resp = client.post("/api/v3/warehouses", json=_demo_warehouse_payload())

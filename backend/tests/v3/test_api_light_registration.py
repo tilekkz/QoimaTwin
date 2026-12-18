@@ -38,7 +38,7 @@ def test_registered_inputs_import_before_api_bootstrap_in_fresh_process() -> Non
 def test_only_registered_light_profile_is_exposed_and_request_paths_are_forbidden(
     tmp_path: Path,
 ) -> None:
-    with TestClient(create_app(tmp_path, processor=HoldingProcessor())) as client:
+    with TestClient(create_app(tmp_path, processor=HoldingProcessor(), auth=None)) as client:
         response = client.get("/api/v3/light-profiles")
         assert response.status_code == 200
         metadata = response.json()["profiles"][0]

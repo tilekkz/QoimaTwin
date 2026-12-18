@@ -35,7 +35,7 @@ def tiny_wh(client: TestClient) -> TestClient:
 
 
 def test_create_app_exposes_routes(tmp_path: Path) -> None:
-    with TestClient(create_app(tmp_path)) as c:
+    with TestClient(create_app(tmp_path, auth=None)) as c:
         assert c.get(URL).json() == []
 
 

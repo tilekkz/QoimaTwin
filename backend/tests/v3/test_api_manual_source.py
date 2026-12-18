@@ -16,7 +16,7 @@ def test_actual_source_endpoint_publication_and_restart(tmp_path: Path) -> None:
     assert callable(read_manual_run)
     processor = ProcessProcessor()
     try:
-        with TestClient(create_app(tmp_path, processor=processor)) as client:
+        with TestClient(create_app(tmp_path, processor=processor, auth=None)) as client:
             metadata = client.get("/api/v3/manual-profiles").json()["profiles"][0]
             body = {k: metadata[k] for k in ("profile", "layout_version", "source_revision")}
             first = client.post("/api/v3/manual-runs", json=body)
@@ -39,13 +39,13 @@ def test_actual_source_endpoint_publication_and_restart(tmp_path: Path) -> None:
             assert client.get(f"{base}/seek?cutoff_tick=9999999999").status_code == 422
             assert client.get(f"{base}/files/{'f' * 64}").status_code == 404
             assert processor.last_worker_pid is not None
-        with TestClient(create_app(tmp_path, processor=processor)) as restarted:
+        with TestClient(create_app(tmp_path, processor=processor, auth=None)) as restarted:
             assert restarted.post("/api/v3/manual-runs", json=body).json() == result
         store = ArtifactStore(tmp_path)
         row = manifest["files"][0]
         store.path("run_files", row["sha256"]).write_bytes(b"corrupt")
         with TestClient(
-            create_app(tmp_path, processor=processor), raise_server_exceptions=False
+            create_app(tmp_path, processor=processor, auth=None), raise_server_exceptions=False
         ) as restarted:
             assert restarted.post("/api/v3/manual-runs", json=body).status_code == 500
     finally:

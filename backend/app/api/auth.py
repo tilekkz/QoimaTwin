@@ -272,6 +272,15 @@ def _register_auth_middleware(
         return await call_next(request)
 
 
+def _require_admin_user(request: Request) -> tuple[AuthUser | None, Response | None]:
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, AuthUser):
+        return None, _auth_error(401, "unauthorized", "Authentication required")
+    if user.role != ROLE_ADMIN:
+        return None, _auth_error(403, "forbidden", "Administrator role required")
+    return user, None
+
+
 def _register_token_management_routes(
     app: FastAPI, token_store: TokenRevocationAndKeyStore | None
 ) -> None:
@@ -285,28 +294,29 @@ def _register_token_management_routes(
 
     @app.get("/api/v3/auth/api-keys")
     async def list_api_keys(request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        _, err = _require_admin_user(request)
+        if err is not None:
+            return err
         keys = token_store.list_api_keys() if token_store is not None else []
         return JSONResponse({"api_keys": keys, "total": len(keys)})
 
     @app.post("/api/v3/auth/api-keys", status_code=201)
     async def create_api_key(body: ApiKeyCreateRequest, request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        user, err = _require_admin_user(request)
+        if err is not None or user is None:
+            return err or _auth_error(401, "unauthorized", "Authentication required")
         if token_store is None:
             return _auth_error(503, "auth_disabled", "Token store unavailable")
-        actor = user.username if user is not None else "admin"
-        created = token_store.create_api_key(name=body.name, role=body.role, created_by=actor)
+        created = token_store.create_api_key(
+            name=body.name, role=body.role, created_by=user.username
+        )
         return JSONResponse(created, status_code=201)
 
     @app.delete("/api/v3/auth/api-keys/{key_id}")
     async def revoke_api_key(key_id: str, request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        _, err = _require_admin_user(request)
+        if err is not None:
+            return err
         if token_store is None:
             return _auth_error(503, "auth_disabled", "Token store unavailable")
         return JSONResponse({"api_key": token_store.revoke_api_key(key_id)})

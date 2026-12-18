@@ -9,7 +9,7 @@ from app.api import create_app
 
 
 def test_api_exposes_v3_without_switching_v2(tmp_path: Path) -> None:
-    client = TestClient(create_app(tmp_path))
+    client = TestClient(create_app(tmp_path, auth=None))
     response = client.get("/api/v3/catalog")
     assert response.status_code == 200
     catalog = response.json()
@@ -23,4 +23,4 @@ def test_api_exposes_v3_without_switching_v2(tmp_path: Path) -> None:
 
 def test_api_rejects_missing_explicit_v3_package(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
-        create_app(tmp_path / "store", v3_inputs=tmp_path / "missing")
+        create_app(tmp_path / "store", v3_inputs=tmp_path / "missing", auth=None)

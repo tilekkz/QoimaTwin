@@ -85,7 +85,7 @@ def _auth_config() -> AuthConfig:
 
 
 def test_advisory_log_append_only_chain_and_export(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "store", processor=_IdleProcessor())
+    app = create_app(tmp_path / "store", processor=_IdleProcessor(), auth=None)
     with TestClient(app) as client:
         r1 = client.post("/api/v3/advisory-decisions", json=_decision_payload())
         assert r1.status_code == 201
@@ -134,7 +134,7 @@ def test_advisory_log_append_only_chain_and_export(tmp_path: Path) -> None:
 
 
 def test_advisory_log_detects_retroactive_tampering(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "store", processor=_IdleProcessor())
+    app = create_app(tmp_path / "store", processor=_IdleProcessor(), auth=None)
     with TestClient(app, raise_server_exceptions=False) as client:
         assert (
             client.post("/api/v3/advisory-decisions", json=_decision_payload()).status_code == 201

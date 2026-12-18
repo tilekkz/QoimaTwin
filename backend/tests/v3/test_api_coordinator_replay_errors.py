@@ -36,7 +36,7 @@ def test_unknown_replay_does_not_initialize_broken_registration(
         raise InvalidInputError("server-owned source unavailable")
 
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", unavailable)
-    with TestClient(create_app(tmp_path), raise_server_exceptions=False) as client:
+    with TestClient(create_app(tmp_path, auth=None), raise_server_exceptions=False) as client:
         response = client.get("/api/v3/coordinator-runs/" + "0" * 64 + "/replay?tick=0")
     assert response.status_code == 404
     assert calls == []
@@ -52,7 +52,8 @@ def test_known_replay_with_unavailable_registration_is_corruption(
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", unavailable)
     api = coordinator_api
     with TestClient(
-        create_app(api.store.root, processor=api.processor), raise_server_exceptions=False
+        create_app(api.store.root, processor=api.processor, auth=None),
+        raise_server_exceptions=False,
     ) as client:
         response = client.get(api.base + "/replay?tick=102000000")
     assert response.status_code == 500

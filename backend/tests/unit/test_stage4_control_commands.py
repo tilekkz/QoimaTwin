@@ -59,7 +59,7 @@ def _sample_command(hu_id: str = "HU-101") -> dict[str, str]:
 
 
 def test_control_command_lifecycle_confirmation_and_idempotency(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     # First creation with Idempotency-Key returns 201; replay returns 200 with same ID.
@@ -121,58 +121,86 @@ def test_control_command_lifecycle_confirmation_and_idempotency(tmp_path: Path) 
 
 def test_emergency_stop_cancels_aborts_and_persists_across_restart(tmp_path: Path) -> None:
     store_root = tmp_path / "store"
-    app = create_app(store_root=store_root)
+    auth = _auth_config()
+    app = create_app(store_root=store_root, auth=auth)
     client = TestClient(app)
+    op_h = _login(client, "operator", "operator-pass")
 
-    c_pending = client.post("/api/v3/control/commands", json=_sample_command(hu_id="HU-P")).json()[
-        "command"
-    ]["command_id"]
+    c_pending = client.post(
+        "/api/v3/control/commands", json=_sample_command(hu_id="HU-P"), headers=op_h
+    ).json()["command"]["command_id"]
     c_confirmed = client.post(
-        "/api/v3/control/commands", json=_sample_command(hu_id="HU-C")
+        "/api/v3/control/commands", json=_sample_command(hu_id="HU-C"), headers=op_h
     ).json()["command"]["command_id"]
     c_dispatched = client.post(
-        "/api/v3/control/commands", json=_sample_command(hu_id="HU-D")
+        "/api/v3/control/commands", json=_sample_command(hu_id="HU-D"), headers=op_h
     ).json()["command"]["command_id"]
 
-    assert client.post(f"/api/v3/control/commands/{c_confirmed}/confirm").status_code == 200
-    assert client.post(f"/api/v3/control/commands/{c_dispatched}/confirm").status_code == 200
-    assert client.post(f"/api/v3/control/commands/{c_dispatched}/dispatch").status_code == 200
+    assert (
+        client.post(f"/api/v3/control/commands/{c_confirmed}/confirm", headers=op_h).status_code
+        == 200
+    )
+    assert (
+        client.post(f"/api/v3/control/commands/{c_dispatched}/confirm", headers=op_h).status_code
+        == 200
+    )
+    assert (
+        client.post(f"/api/v3/control/commands/{c_dispatched}/dispatch", headers=op_h).status_code
+        == 200
+    )
 
-    stop = client.post("/api/v3/control/emergency-stop", json={"reason": "aisle obstruction"})
+    stop = client.post(
+        "/api/v3/control/emergency-stop", json={"reason": "aisle obstruction"}, headers=op_h
+    )
     assert stop.status_code == 200
     stop_body = stop.json()
     assert stop_body["active"] is True
     assert stop_body["cancelled_count"] == 2
     assert stop_body["aborted_count"] == 1
 
-    assert client.get(f"/api/v3/control/commands/{c_pending}").json()["status"] == "cancelled"
-    assert client.get(f"/api/v3/control/commands/{c_confirmed}").json()["status"] == "cancelled"
-    assert client.get(f"/api/v3/control/commands/{c_dispatched}").json()["status"] == "aborted"
+    assert (
+        client.get(f"/api/v3/control/commands/{c_pending}", headers=op_h).json()["status"]
+        == "cancelled"
+    )
+    assert (
+        client.get(f"/api/v3/control/commands/{c_confirmed}", headers=op_h).json()["status"]
+        == "cancelled"
+    )
+    assert (
+        client.get(f"/api/v3/control/commands/{c_dispatched}", headers=op_h).json()["status"]
+        == "aborted"
+    )
 
     # Locked with 423 while active.
     assert (
-        client.post("/api/v3/control/commands", json=_sample_command(hu_id="HU-NEW")).status_code
+        client.post(
+            "/api/v3/control/commands", json=_sample_command(hu_id="HU-NEW"), headers=op_h
+        ).status_code
         == 423
     )
 
     # Fresh app instance pointing to same store keeps 423 emergency stop active.
-    restarted_client = TestClient(create_app(store_root=store_root))
-    assert restarted_client.get("/api/v3/control/emergency-stop").json()["active"] is True
+    restarted_client = TestClient(create_app(store_root=store_root, auth=auth))
+    admin_h = _login(restarted_client, "admin", "admin-pass")
+    assert (
+        restarted_client.get("/api/v3/control/emergency-stop", headers=admin_h).json()["active"]
+        is True
+    )
     assert (
         restarted_client.post(
-            "/api/v3/control/commands", json=_sample_command(hu_id="HU-NEW2")
+            "/api/v3/control/commands", json=_sample_command(hu_id="HU-NEW2"), headers=admin_h
         ).status_code
         == 423
     )
 
     # Resetting restores normal command creation.
     reset = restarted_client.post(
-        "/api/v3/control/emergency-stop/reset", json={"reason": "aisle cleared"}
+        "/api/v3/control/emergency-stop/reset", json={"reason": "aisle cleared"}, headers=admin_h
     )
     assert reset.status_code == 200
     assert reset.json()["active"] is False
     resumed = restarted_client.post(
-        "/api/v3/control/commands", json=_sample_command(hu_id="HU-RESUMED")
+        "/api/v3/control/commands", json=_sample_command(hu_id="HU-RESUMED"), headers=admin_h
     )
     assert resumed.status_code == 201
 

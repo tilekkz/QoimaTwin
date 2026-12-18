@@ -14,7 +14,7 @@ from app.v3.integrations.wms_webhooks import sign_wms_payload
 
 def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
     secret = "wms-shared-secret"
-    app = create_app(store_root=tmp_path / "store", wms_secret=secret)
+    app = create_app(store_root=tmp_path / "store", wms_secret=secret, auth=None)
     client = TestClient(app)
 
     payload = {
@@ -57,7 +57,7 @@ def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
 
 
 def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     # Register AMR robot -> creates in-process emulator & publishes initial HOME state.

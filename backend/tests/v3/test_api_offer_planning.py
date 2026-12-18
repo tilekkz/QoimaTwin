@@ -156,7 +156,7 @@ def test_source_guard_stops_real_eager_registration(
     monkeypatch.setattr(app.api, hook, actual)
     # Explicit source path also bypasses the unrelated catalog's existing router cache.
     with pytest.raises(pytest.fail.Exception, match="Real source, forecast or engine"):
-        create_app(tmp_path / "store", v3_inputs=tmp_path / "must-not-read")
+        create_app(tmp_path / "store", v3_inputs=tmp_path / "must-not-read", auth=None)
 
 
 @pytest.fixture
@@ -187,7 +187,8 @@ def api_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ApiCas
     monkeypatch.setattr(worker, "validate_offer_plan", validate)
     processor = DoubleProcessor()
     with TestClient(
-        create_app(tmp_path / "store", processor=processor), raise_server_exceptions=False
+        create_app(tmp_path / "store", processor=processor, auth=None),
+        raise_server_exceptions=False,
     ) as client:
         yield ApiCase(client, ArtifactStore(tmp_path / "store"), processor, producers, validations)
 

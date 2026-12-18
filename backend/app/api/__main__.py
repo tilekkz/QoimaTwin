@@ -8,15 +8,12 @@ import uvicorn
 from fastapi import FastAPI
 
 from app.api import create_app
-from app.api.auth import AuthConfig
 
 
 def build_server_app() -> FastAPI:
     store_env = os.environ.get("QOIMA_STORE_ROOT", "").strip()
     store_root = Path(store_env) if store_env else None
-    auth_disabled = os.environ.get("QOIMA_AUTH_DISABLED", "").lower() in {"1", "true", "yes"}
-    auth = None if auth_disabled else AuthConfig.from_env()
-    return create_app(store_root, auth=auth)
+    return create_app(store_root)
 
 
 def main() -> None:
@@ -41,9 +38,7 @@ def main() -> None:
             workers=args.workers,
         )
         return
-    auth_disabled = os.environ.get("QOIMA_AUTH_DISABLED", "").lower() in {"1", "true", "yes"}
-    auth = None if auth_disabled else AuthConfig.from_env()
-    uvicorn.run(create_app(args.store_root, auth=auth), host=args.host, port=args.port)
+    uvicorn.run(create_app(args.store_root), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

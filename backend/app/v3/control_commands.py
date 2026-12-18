@@ -49,6 +49,11 @@ class EmergencyStopActiveError(AppError):
     http_status = 423
 
 
+class ControlUnauthorizedError(AppError):
+    code = "unauthorized"
+    http_status = 401
+
+
 class ControlForbiddenError(AppError):
     code = "forbidden"
     http_status = 403
@@ -737,7 +742,9 @@ def _register_emergency_routes(router: APIRouter, store: ControlCommandStore) ->
         from app.api.auth import ROLE_ADMIN
 
         user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
+        if user is None:
+            raise ControlUnauthorizedError("Authentication required")
+        if user.role != ROLE_ADMIN:
             raise ControlForbiddenError("Administrator role required")
         actor, actor_role = _actor_identity(request)
         reason = body.reason if body is not None else ""

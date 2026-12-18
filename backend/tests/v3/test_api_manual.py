@@ -29,7 +29,7 @@ class HoldingProcessor:
 
 
 def test_metadata_and_strict_boundary(tmp_path: Path) -> None:
-    with TestClient(create_app(tmp_path, processor=HoldingProcessor())) as client:
+    with TestClient(create_app(tmp_path, processor=HoldingProcessor(), auth=None)) as client:
         response = client.get("/api/v3/manual-profiles")
         assert response.status_code == 200
         profile = response.json()["profiles"][0]

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from fastapi import FastAPI
 
@@ -34,6 +35,23 @@ from app.v3.live_stream import attach_live_stream_routes
 from app.v3.multi_warehouse import attach_multi_warehouse_routes
 from app.v3.registration import attach_v3_routes
 from app.warehouse_builder.api import attach_warehouse_routes
+
+logger = logging.getLogger(__name__)
+_AUTH_FROM_ENV: Final[object] = object()
+
+
+def _resolve_auth_config(auth: AuthConfig | object | None) -> AuthConfig | None:
+    if isinstance(auth, AuthConfig):
+        return auth
+    if auth is None:
+        logger.warning("SECURITY WARNING: HTTP authentication explicitly disabled via auth=None")
+        return None
+    if os.environ.get("QOIMA_AUTH_DISABLED", "").lower() in {"1", "true", "yes"}:
+        logger.warning(
+            "SECURITY WARNING: QOIMA_AUTH_DISABLED=1 — HTTP authentication middleware is disabled"
+        )
+        return None
+    return AuthConfig.from_env()
 
 
 def _attach_platform_routes(
@@ -67,7 +85,7 @@ def create_app(
     processor: Processor | None = None,
     contracts_dir: Path | None = None,
     v3_inputs: Path | None = None,
-    auth: AuthConfig | None = None,
+    auth: AuthConfig | object | None = _AUTH_FROM_ENV,
     security: SecuritySettings | None = None,
     wms_secret: str | None = None,
 ) -> FastAPI:
@@ -108,19 +126,11 @@ def _wire_app_routes_and_middlewares(
     context: ApiContext,
     *,
     v3_inputs: Path | None,
-    auth: AuthConfig | None,
+    auth: AuthConfig | object | None,
     security: SecuritySettings | None,
     wms_secret: str | None = None,
 ) -> None:
-    effective_auth = (
-        auth
-        if auth is not None
-        else (
-            AuthConfig.from_env()
-            if os.environ.get("QOIMA_AUTH_REQUIRED", "").lower() in {"1", "true", "yes"}
-            else None
-        )
-    )
+    effective_auth = _resolve_auth_config(auth)
     token_store = TokenRevocationAndKeyStore(store.root / "auth", valid_roles=VALID_ROLES)
     metrics = MetricsRegistry()
     attach_error_handlers(app)
