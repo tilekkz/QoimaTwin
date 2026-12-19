@@ -36,8 +36,108 @@ jobs:
       - name: Type check
         run: uv run mypy app tests
       - name: Validate contracts
-        run: uv run python -m app.cli validate-contracts
+        run: uv run python -m app.cli validate-contracts --strict
       - name: Tests with coverage
         run: uv run pytest -m "slow or not slow" -n 2 --dist loadscope --cov --cov-report=term-missing
       - name: Production readiness gates
         run: uv run python tools/verify_production_gates.py
+      - name: Verify golden engine determinism
+        run: uv run python tools/verify_engine_golden.py --verify tests/golden/engines-baseline.json
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: qoimatwin
+          POSTGRES_USER: qoima
+          POSTGRES_PASSWORD: qoima_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qoima -d qoimatwin"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run PostgreSQL 16 integration tests
+        env:
+          QOIMA_TEST_DATABASE_URL: postgresql://qoima:qoima_ci_password@127.0.0.1:5432/qoimatwin
+        run: uv run pytest -q -m pg
+
+  mqtt-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Start Mosquitto broker
+        working-directory: .
+        run: |
+          docker run -d --name mosquitto-ci -p 1883:1883 \
+            -v "${GITHUB_WORKSPACE}/deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+            eclipse-mosquitto:2
+          for i in $(seq 1 20); do
+            if nc -z 127.0.0.1 1883; then break; fi
+            sleep 0.5
+          done
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run VDA 5050 MQTT integration tests
+        env:
+          QOIMA_TEST_MQTT_BROKER_URL: mqtt://127.0.0.1:1883
+        run: uv run pytest -q -m mqtt
+      - name: Stop Mosquitto broker
+        if: always()
+        working-directory: .
+        run: docker rm -f mosquitto-ci || true
+
+  redis-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install locked environment
+        run: uv sync --locked
+      - name: Run Redis multi-worker integration tests
+        env:
+          QOIMA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: uv run pytest -q -m redis

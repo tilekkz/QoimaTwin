@@ -34,7 +34,7 @@ def api_case(pair_case: PairCase, monkeypatch: pytest.MonkeyPatch) -> Iterator[A
     _guards(monkeypatch)
     result = publish_pair(pair_case.root, pair_case.store_root)
     processor = Processor()
-    app = create_app(pair_case.store_root, processor=processor)
+    app = create_app(pair_case.store_root, processor=processor, auth=None)
     monkeypatch.setattr(
         worker,
         "replay_relocation_run",

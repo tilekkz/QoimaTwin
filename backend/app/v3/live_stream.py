@@ -325,8 +325,51 @@ def _register_session_crud_routes(router: APIRouter, hub: LiveShiftHub) -> None:
         return hub.publish_events(session_id, body.events)
 
 
-def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
-    hub = LiveShiftHub()
+def _open_sse_body(
+    hub: LiveShiftHub,
+    session_id: str,
+    request: Request,
+    *,
+    start_seq: int,
+    follow: bool,
+    timeout_s: float,
+    pace_speed: float,
+) -> AsyncIterator[bytes]:
+    from app.v3.live_stream_redis import RedisLiveShiftHub
+
+    if isinstance(hub, RedisLiveShiftHub):
+        return hub.stream_events(
+            session_id,
+            request,
+            start_seq=start_seq,
+            follow=follow,
+            timeout_s=timeout_s,
+            pace_speed=pace_speed,
+        )
+    return _stream_sse_events(
+        hub,
+        session_id,
+        request,
+        start_seq=start_seq,
+        follow=follow,
+        timeout_s=timeout_s,
+        pace_speed=pace_speed,
+    )
+
+
+def attach_live_stream_routes(
+    app: FastAPI,
+    *,
+    redis_client: Any | None = None,
+    redis_url: str | None = None,
+) -> LiveShiftHub:
+    hub: LiveShiftHub
+    if redis_client is not None:
+        from app.v3.live_stream_redis import RedisLiveShiftHub
+
+        hub = RedisLiveShiftHub(redis_client, redis_url=redis_url)
+    else:
+        hub = LiveShiftHub()
     router = APIRouter(prefix="/api/v3/live/sessions", tags=["Live shift SSE"])
     _register_session_crud_routes(router, hub)
 
@@ -341,16 +384,17 @@ def attach_live_stream_routes(app: FastAPI) -> LiveShiftHub:
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     ) -> StreamingResponse:
         start_seq = _resolve_start_seq(from_seq, last_event_id)
+        body = _open_sse_body(
+            hub,
+            session_id,
+            request,
+            start_seq=start_seq,
+            follow=follow,
+            timeout_s=timeout_s,
+            pace_speed=pace_speed,
+        )
         return StreamingResponse(
-            _stream_sse_events(
-                hub,
-                session_id,
-                request,
-                start_seq=start_seq,
-                follow=follow,
-                timeout_s=timeout_s,
-                pace_speed=pace_speed,
-            ),
+            body,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

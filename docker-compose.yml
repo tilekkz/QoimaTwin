@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: ${QOIMA_PG_DB:-qoimatwin}
       POSTGRES_USER: ${QOIMA_PG_USER:-qoima}
-      POSTGRES_PASSWORD: ${QOIMA_PG_PASSWORD:-qoima-secret}
+      POSTGRES_PASSWORD: ${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./backend/migrations/postgres:/docker-entrypoint-initdb.d:ro
@@ -15,6 +15,24 @@ services:
       retries: 10
     restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+
   backend:
     build:
       context: .
@@ -22,14 +40,22 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
     ports:
       - "8000:8000"
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       QOIMA_STORE_ROOT: /var/lib/qoima
-      QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:qoima-secret@postgres:5432/qoimatwin}
+      QOIMA_DATABASE_URL: ${QOIMA_DATABASE_URL:-postgresql://qoima:${QOIMA_PG_PASSWORD:?QOIMA_PG_PASSWORD must be set}@postgres:5432/qoimatwin}
+      QOIMA_REDIS_URL: ${QOIMA_REDIS_URL:-redis://redis:6379/0}
+      QOIMA_WORKERS: "${QOIMA_WORKERS:-1}"
+      QOIMA_MQTT_BROKER_URL: ${QOIMA_MQTT_BROKER_URL:-mqtt://mosquitto:1883}
       QOIMA_AUTH_REQUIRED: "${QOIMA_AUTH_REQUIRED:-1}"
-      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:-change-me-in-production-32bytes}"
-      QOIMA_AUTH_USERS: "${QOIMA_AUTH_USERS:-}"
+      QOIMA_AUTH_SECRET: "${QOIMA_AUTH_SECRET:?QOIMA_AUTH_SECRET must be set}"
+      QOIMA_AUTH_USERS_JSON: "${QOIMA_AUTH_USERS_JSON:-}"
       QOIMA_RATE_LIMIT_RPM: "${QOIMA_RATE_LIMIT_RPM:-600}"
     volumes:
       - qoima_store:/var/lib/qoima

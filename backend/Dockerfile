@@ -14,6 +14,7 @@ RUN uv sync --locked --no-dev
 COPY backend/app /app/backend/app
 COPY backend/tools /app/backend/tools
 COPY backend/data /app/backend/data
+COPY backend/migrations /app/backend/migrations
 COPY contracts /app/contracts
 COPY data /app/data
 
@@ -28,4 +29,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"
 
-CMD ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+CMD ["uv", "run", "--no-sync", "python", "-m", "app.api", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

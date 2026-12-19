@@ -27,9 +27,25 @@ ROLE_VIEWER: Final[str] = "наблюдатель"
 ROLE_OPERATOR: Final[str] = "оператор"
 ROLE_ADMIN: Final[str] = "администратор"
 VALID_ROLES: Final[frozenset[str]] = frozenset({ROLE_VIEWER, ROLE_OPERATOR, ROLE_ADMIN})
+_WEAK_SECRET_LITERALS: Final[frozenset[str]] = frozenset(
+    {"changeme", "secret", "default", "replace-me"}
+)
+_MIN_SECRET_BYTES: Final[int] = 32
 PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
     {"/health", "/api/health", "/health/live", "/health/ready", "/metrics", "/api/v3/auth/login"}
 )
+HMAC_ONLY_PATHS: Final[frozenset[str]] = frozenset({"/api/v3/integrations/wms/events"})
+
+
+def _validate_secret(secret: str) -> None:
+    stripped = secret.strip()
+    if not stripped:
+        raise ValueError("AuthConfig secret must be non-empty")
+    lowered = stripped.lower()
+    if lowered.startswith("change-me") or lowered in _WEAK_SECRET_LITERALS:
+        raise ValueError("AuthConfig secret cannot use a placeholder or default value")
+    if len(secret.encode("utf-8")) < _MIN_SECRET_BYTES:
+        raise ValueError(f"AuthConfig secret must be at least {_MIN_SECRET_BYTES} bytes")
 
 
 class LoginRequest(FrozenModel):
@@ -89,10 +105,13 @@ class AuthConfig:
     token_ttl_s: int = 8 * 3600
 
     def __post_init__(self) -> None:
-        if not self.secret:
-            raise ValueError("AuthConfig secret must be non-empty")
+        _validate_secret(self.secret)
         if self.token_ttl_s <= 0:
             raise ValueError("AuthConfig token_ttl_s must be positive")
+        if not self.users and not self.static_tokens:
+            raise ValueError(
+                "AuthConfig requires at least one user or static token (no users configured)"
+            )
         for username, cred in self.users.items():
             if cred.username != username or cred.role not in VALID_ROLES:
                 raise ValueError(f"Invalid user credential entry for {username!r}")
@@ -102,7 +121,7 @@ class AuthConfig:
 
     @classmethod
     def from_env(cls) -> AuthConfig:
-        secret = os.environ.get("QOIMA_AUTH_SECRET", "").strip() or secrets.token_hex(32)
+        secret = os.environ.get("QOIMA_AUTH_SECRET", "").strip()
         users: dict[str, UserCredential] = {}
         users_raw = os.environ.get("QOIMA_AUTH_USERS_JSON", "").strip()
         if users_raw:
@@ -171,15 +190,15 @@ def verify_token(config: AuthConfig, token: str, *, now: int | None = None) -> A
     if len(parts) != 2:
         return None
     encoded_payload, encoded_sig = parts
-    expected_sig = hmac.new(
-        config.secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256
-    ).digest()
     try:
+        expected_sig = hmac.new(
+            config.secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256
+        ).digest()
         actual_sig = _b64_decode(encoded_sig)
         if not hmac.compare_digest(actual_sig, expected_sig):
             return None
         payload = parse_json(_b64_decode(encoded_payload))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnicodeEncodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -238,6 +257,8 @@ def _register_auth_middleware(
         path = request.url.path
         if request.method == "OPTIONS" or path in PUBLIC_PATHS:
             return await call_next(request)
+        if request.method == "POST" and path in HMAC_ONLY_PATHS:
+            return await call_next(request)
         user, raw_token, err_msg = _resolve_request_user(request, auth, token_store)
         if user is None:
             return _auth_error(401, "unauthorized", err_msg)
@@ -258,6 +279,15 @@ def _register_auth_middleware(
         return await call_next(request)
 
 
+def _require_admin_user(request: Request) -> tuple[AuthUser | None, Response | None]:
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, AuthUser):
+        return None, _auth_error(401, "unauthorized", "Authentication required")
+    if user.role != ROLE_ADMIN:
+        return None, _auth_error(403, "forbidden", "Administrator role required")
+    return user, None
+
+
 def _register_token_management_routes(
     app: FastAPI, token_store: TokenRevocationAndKeyStore | None
 ) -> None:
@@ -271,28 +301,29 @@ def _register_token_management_routes(
 
     @app.get("/api/v3/auth/api-keys")
     async def list_api_keys(request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        _, err = _require_admin_user(request)
+        if err is not None:
+            return err
         keys = token_store.list_api_keys() if token_store is not None else []
         return JSONResponse({"api_keys": keys, "total": len(keys)})
 
     @app.post("/api/v3/auth/api-keys", status_code=201)
     async def create_api_key(body: ApiKeyCreateRequest, request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        user, err = _require_admin_user(request)
+        if err is not None or user is None:
+            return err or _auth_error(401, "unauthorized", "Authentication required")
         if token_store is None:
             return _auth_error(503, "auth_disabled", "Token store unavailable")
-        actor = user.username if user is not None else "admin"
-        created = token_store.create_api_key(name=body.name, role=body.role, created_by=actor)
+        created = token_store.create_api_key(
+            name=body.name, role=body.role, created_by=user.username
+        )
         return JSONResponse(created, status_code=201)
 
     @app.delete("/api/v3/auth/api-keys/{key_id}")
     async def revoke_api_key(key_id: str, request: Request) -> Response:
-        user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
-            return _auth_error(403, "forbidden", "Administrator role required")
+        _, err = _require_admin_user(request)
+        if err is not None:
+            return err
         if token_store is None:
             return _auth_error(503, "auth_disabled", "Token store unavailable")
         return JSONResponse({"api_key": token_store.revoke_api_key(key_id)})

@@ -21,6 +21,11 @@ from app.v3.control_commands import ControlCommandStore
 from app.v3.live_stream import LiveShiftHub
 
 
+class AIUnauthorizedError(AppError):
+    code = "unauthorized"
+    http_status = 401
+
+
 class AIForbiddenError(AppError):
     code = "forbidden"
     http_status = 403
@@ -70,7 +75,9 @@ def _register_ops_ml_routes(router: APIRouter, ctx: CopilotContext) -> None:
         from app.api.auth import ROLE_ADMIN
 
         user = getattr(request.state, "user", None)
-        if user is not None and user.role != ROLE_ADMIN:
+        if user is None:
+            raise AIUnauthorizedError("Authentication required")
+        if user.role != ROLE_ADMIN:
             raise AIForbiddenError("Administrator role required")
         cfg = body or RetrainRequest()
         return await asyncio.to_thread(

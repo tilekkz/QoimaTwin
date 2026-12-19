@@ -56,7 +56,7 @@ def registered_receipt_api(tmp_path_factory: pytest.TempPathFactory) -> Iterator
         )
     processor = ExistingReceiptProcessor(artifact)
     with TestClient(
-        create_app(root / "store", processor=processor), raise_server_exceptions=False
+        create_app(root / "store", processor=processor, auth=None), raise_server_exceptions=False
     ) as client:
         result = client.get("/api/v3/receipt-profiles")
         assert result.status_code == 200, result.text

@@ -91,7 +91,7 @@ def test_concurrent_ledger_db_outbox_and_multi_tenant_isolation(tmp_path: Path) 
 
 
 def test_chaos_audit_tamper_flips_readiness_probe_to_503(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     created = client.post(
@@ -120,7 +120,7 @@ def test_chaos_audit_tamper_flips_readiness_probe_to_503(tmp_path: Path) -> None
 
 def test_concurrent_wms_webhook_burst_and_ai_cache_stability(tmp_path: Path) -> None:
     secret = "chaos-wms-secret"
-    app = create_app(store_root=tmp_path / "store", wms_secret=secret)
+    app = create_app(store_root=tmp_path / "store", wms_secret=secret, auth=None)
     client = TestClient(app)
 
     def _send_wms(idx: int) -> int:
@@ -134,7 +134,7 @@ def test_concurrent_wms_webhook_burst_and_ai_cache_stability(tmp_path: Path) -> 
                 "sku_id": "SKU-HOT-1",
             }
         ).encode("utf-8")
-        ts = int(time.time())
+        ts = int(time.time()) - idx
         headers = {
             "X-WMS-Timestamp": str(ts),
             "X-WMS-Signature": sign_wms_payload(secret, ts, body),
@@ -166,7 +166,7 @@ def test_concurrent_wms_webhook_burst_and_ai_cache_stability(tmp_path: Path) -> 
 
 
 def test_concurrent_vda5050_multi_amr_dispatch_and_global_estop(tmp_path: Path) -> None:
-    client = TestClient(create_app(store_root=tmp_path / "store"))
+    client = TestClient(create_app(store_root=tmp_path / "store", auth=None))
     serials = ("AMR-A", "AMR-B", "AMR-C")
     cmd_ids: dict[str, str] = {}
 
@@ -211,4 +211,5 @@ def test_concurrent_vda5050_multi_amr_dispatch_and_global_estop(tmp_path: Path) 
     assert client.get(f"/api/v3/control/commands/{cmd_ids['AMR-C']}").json()["status"] == "aborted"
 
     robots = client.get("/api/v3/integrations/fleet/robots").json()["robots"]
-    assert all(r["state"]["safety_state"]["e_stop"] == "MANUAL" for r in robots)
+    assert all(r["state"]["paused"] is True and r["state"]["driving"] is False for r in robots)
+    assert all(r["state"]["orderId"] == "" for r in robots)

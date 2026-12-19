@@ -29,14 +29,20 @@ def build_parser() -> argparse.ArgumentParser:
         "validate-contracts", help="validate versioned V3 contract schemas"
     )
     validate.add_argument("--contracts-dir", type=Path, default=None)
+    validate.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail if optional fixture sets (e.g. frontend fixtures) are missing",
+    )
     return parser
 
 
 def _execute(args: argparse.Namespace, directory: Path) -> dict[str, Any]:
     if args.command == "validate-contracts":
-        v3_report = validate_v3_contracts(directory)
+        v3_report = validate_v3_contracts(directory, strict=bool(args.strict))
         return {
-            "status": "passed",
+            "status": v3_report["status"],
+            "skipped": v3_report["skipped"],
             "issues": [],
             "v3_contracts": v3_report,
         }
@@ -63,7 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = error_report(exc)
     report.update(engine_version=ENGINE_VERSION, contracts_dir=str(directory))
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["status"] in {"passed", "complete"} else 1
+    return 0 if report["status"] in {"passed", "passed_partial", "complete"} else 1
 
 
 if __name__ == "__main__":

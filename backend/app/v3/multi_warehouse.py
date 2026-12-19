@@ -9,8 +9,13 @@ from fastapi import APIRouter, FastAPI, Request
 
 from app.contracts.base import FrozenModel, NonEmptyStr
 from app.errors import AppError
-from app.storage.ledger_db import LedgerDatabase
+from app.storage.ledger_db import LedgerBackend, open_ledger_backend
 from app.v3.live_stream import LiveShiftHub
+
+
+class TenantUnauthorizedError(AppError):
+    code = "unauthorized"
+    http_status = 401
 
 
 class TenantForbiddenError(AppError):
@@ -46,18 +51,20 @@ def _require_admin(request: Request) -> None:
     from app.api.auth import ROLE_ADMIN
 
     user = getattr(request.state, "user", None)
-    if user is not None and user.role != ROLE_ADMIN:
+    if user is None:
+        raise TenantUnauthorizedError("Authentication required")
+    if user.role != ROLE_ADMIN:
         raise TenantForbiddenError("Administrator role required")
 
 
-def _register_tenant_crud_routes(router: APIRouter, db: LedgerDatabase) -> None:
+def _register_tenant_crud_routes(router: APIRouter, db: LedgerBackend) -> None:
     @router.get("")
-    async def list_tenants() -> dict[str, Any]:
+    def list_tenants() -> dict[str, Any]:
         rows = db.list_tenants()
         return {"tenants": rows, "total": len(rows)}
 
     @router.post("", status_code=201)
-    async def create_tenant(body: TenantCreateRequest, request: Request) -> dict[str, Any]:
+    def create_tenant(body: TenantCreateRequest, request: Request) -> dict[str, Any]:
         _require_admin(request)
         tenant = db.create_tenant(
             body.tenant_id, body.name, region=body.region, timezone=body.timezone
@@ -65,13 +72,13 @@ def _register_tenant_crud_routes(router: APIRouter, db: LedgerDatabase) -> None:
         return {"tenant": tenant}
 
     @router.get("/{tenant_id}/emergency-stop")
-    async def get_tenant_estop(tenant_id: str) -> dict[str, Any]:
+    def get_tenant_estop(tenant_id: str) -> dict[str, Any]:
         return db.get_tenant_emergency_stop(tenant_id)
 
 
-def _register_tenant_estop_routes(router: APIRouter, db: LedgerDatabase) -> None:
+def _register_tenant_estop_routes(router: APIRouter, db: LedgerBackend) -> None:
     @router.post("/{tenant_id}/emergency-stop")
-    async def trigger_tenant_estop(
+    def trigger_tenant_estop(
         tenant_id: str, body: TenantEmergencyStopRequest, request: Request
     ) -> dict[str, Any]:
         actor, actor_role = _actor_identity(request)
@@ -80,7 +87,7 @@ def _register_tenant_estop_routes(router: APIRouter, db: LedgerDatabase) -> None
         )
 
     @router.post("/{tenant_id}/emergency-stop/reset")
-    async def reset_tenant_estop(
+    def reset_tenant_estop(
         tenant_id: str, body: TenantEmergencyStopRequest, request: Request
     ) -> dict[str, Any]:
         _require_admin(request)
@@ -91,10 +98,10 @@ def _register_tenant_estop_routes(router: APIRouter, db: LedgerDatabase) -> None
 
 
 def _register_tenant_outbox_routes(
-    router: APIRouter, db: LedgerDatabase, live_hub: LiveShiftHub | None
+    router: APIRouter, db: LedgerBackend, live_hub: LiveShiftHub | None
 ) -> None:
     @router.post("/{tenant_id}/advisory-decisions", status_code=201)
-    async def append_decision(
+    def append_decision(
         tenant_id: str, body: TenantDecisionRequest, request: Request
     ) -> dict[str, Any]:
         actor, _ = _actor_identity(request)
@@ -104,12 +111,12 @@ def _register_tenant_outbox_routes(
         return {"decision": row}
 
     @router.get("/{tenant_id}/outbox")
-    async def list_tenant_outbox(tenant_id: str, status: str | None = None) -> dict[str, Any]:
+    def list_tenant_outbox(tenant_id: str, status: str | None = None) -> dict[str, Any]:
         events = db.list_outbox(tenant_id, status=status)
         return {"events": events, "total": len(events)}
 
     @router.post("/{tenant_id}/outbox/drain")
-    async def drain_tenant_outbox(tenant_id: str) -> dict[str, Any]:
+    def drain_tenant_outbox(tenant_id: str) -> dict[str, Any]:
         tick_cursor = [100_000]
 
         def _publish(ev: dict[str, Any]) -> None:
@@ -130,10 +137,14 @@ def _register_tenant_outbox_routes(
 
 
 def attach_multi_warehouse_routes(
-    app: FastAPI, *, db_path: Path, live_hub: LiveShiftHub | None = None
-) -> LedgerDatabase:
+    app: FastAPI,
+    *,
+    db_path: Path,
+    live_hub: LiveShiftHub | None = None,
+    database_url: str | None = None,
+) -> LedgerBackend:
     """Mount `/api/v3/tenants/*` multi-warehouse ledger & outbox endpoints."""
-    db = LedgerDatabase(db_path)
+    db = open_ledger_backend(db_path=db_path, database_url=database_url)
     router = APIRouter(prefix="/api/v3/tenants", tags=["v3-multi-warehouse"])
     _register_tenant_crud_routes(router, db)
     _register_tenant_estop_routes(router, db)

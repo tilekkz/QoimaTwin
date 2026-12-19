@@ -52,7 +52,7 @@ def test_unknown_fullness_does_not_initialize_registration(
         pytest.fail("Unknown run lookup must precede registration")
 
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", forbidden)
-    with TestClient(create_app(tmp_path), raise_server_exceptions=False) as client:
+    with TestClient(create_app(tmp_path, auth=None), raise_server_exceptions=False) as client:
         response = client.get("/api/v3/coordinator-runs/" + "0" * 64 + "/storage-fullness")
     assert response.status_code == 404
 
@@ -87,7 +87,8 @@ def test_known_fullness_requires_available_registration(
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", unavailable)
     api = coordinator_api
     with TestClient(
-        create_app(api.store.root, processor=api.processor), raise_server_exceptions=False
+        create_app(api.store.root, processor=api.processor, auth=None),
+        raise_server_exceptions=False,
     ) as client:
         response = client.get(api.base + "/storage-fullness")
     assert response.status_code == 500

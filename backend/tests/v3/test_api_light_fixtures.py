@@ -77,7 +77,7 @@ def registered_light_api(tmp_path_factory: pytest.TempPathFactory) -> Iterator[L
         simulate_light_file(Path("data/v3-proposal"), EXAMPLE, artifact)
     processor = ExistingArtifactProcessor(artifact)
     with TestClient(
-        create_app(root / "store", processor=processor), raise_server_exceptions=False
+        create_app(root / "store", processor=processor, auth=None), raise_server_exceptions=False
     ) as client:
         result = client.get("/api/v3/light-profiles")
         assert result.status_code == 200, result.text

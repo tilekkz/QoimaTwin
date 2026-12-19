@@ -14,7 +14,7 @@ from app.v3.integrations.wms_webhooks import sign_wms_payload
 
 def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
     secret = "wms-shared-secret"
-    app = create_app(store_root=tmp_path / "store", wms_secret=secret)
+    app = create_app(store_root=tmp_path / "store", wms_secret=secret, auth=None)
     client = TestClient(app)
 
     payload = {
@@ -45,7 +45,12 @@ def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
     assert first.json()["idempotent_replay"] is False
     assert first.json()["record"]["seq"] == 0
 
-    replay = client.post("/api/v3/integrations/wms/events", content=raw, headers=headers)
+    retry_ts = ts + 1
+    retry_headers = {
+        "X-WMS-Timestamp": str(retry_ts),
+        "X-WMS-Signature": sign_wms_payload(secret, retry_ts, raw),
+    }
+    replay = client.post("/api/v3/integrations/wms/events", content=raw, headers=retry_headers)
     assert replay.status_code == 200
     assert replay.json()["idempotent_replay"] is True
 
@@ -57,7 +62,7 @@ def test_wms_signed_webhooks_dedup_and_live_sse(tmp_path: Path) -> None:
 
 
 def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path) -> None:
-    app = create_app(store_root=tmp_path / "store")
+    app = create_app(store_root=tmp_path / "store", auth=None)
     client = TestClient(app)
 
     # Register AMR robot -> creates in-process emulator & publishes initial HOME state.
@@ -99,15 +104,15 @@ def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path)
     assert client.get(f"/api/v3/control/commands/{cmd_id}").json()["status"] == "dispatched"
 
     step1 = client.post("/api/v3/integrations/fleet/robots/AMR-01/step", json={"steps": 1}).json()
-    assert step1["state"]["last_node_id"] == "AISLE-01"
+    assert step1["state"]["lastNodeId"] == "AISLE-01"
     assert step1["state"]["driving"] is True
 
     step2 = client.post("/api/v3/integrations/fleet/robots/AMR-01/step", json={"steps": 1}).json()
-    assert step2["state"]["last_node_id"] == "FAST-02"
-    assert step2["state"]["order_completed"] is True
+    assert step2["state"]["lastNodeId"] == "FAST-02"
+    assert step2["state"]["orderCompleted"] is True
     assert client.get(f"/api/v3/control/commands/{cmd_id}").json()["status"] == "completed"
 
-    # Fleet E-STOP sets N-6 E-STOP AND halts robot safety_state=MANUAL.
+    # Fleet E-STOP sets N-6 E-STOP AND sends standard VDA 5050 startPause + cancelOrder.
     estop = client.post(
         "/api/v3/integrations/fleet/emergency-stop",
         json={"reason": "operator_aisle_incursion"},
@@ -115,5 +120,7 @@ def test_vda5050_dispatch_emulator_completion_and_emergency_stop(tmp_path: Path)
     assert estop.status_code == 200
     assert "QoimaRobotics/AMR-01" in estop.json()["halted_robots"]
     robots = client.get("/api/v3/integrations/fleet/robots").json()["robots"]
-    assert robots[0]["state"]["safety_state"]["e_stop"] == "MANUAL"
+    assert robots[0]["state"]["paused"] is True
+    assert robots[0]["state"]["driving"] is False
+    assert robots[0]["state"]["orderId"] == ""
     assert client.get("/api/v3/control/emergency-stop").json()["active"] is True

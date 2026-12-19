@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from app.errors import AppError, InvalidInputError
 from app.storage.canonical_json import canonical_bytes, parse_json
@@ -71,9 +72,12 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     aggregate_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
     payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed')),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'in_flight', 'delivered', 'failed')),
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
+    claimed_at TEXT,
+    claim_token TEXT,
     created_at TEXT NOT NULL,
     delivered_at TEXT
 );
@@ -116,6 +120,58 @@ class TenantConflictError(AppError):
     http_status = 409
 
 
+class LedgerBackend(Protocol):
+    """Unified relational ledger interface backed by SQLite WAL or PostgreSQL 16."""
+
+    def create_tenant(
+        self,
+        tenant_id: str,
+        name: str,
+        *,
+        region: str = "eu-central",
+        timezone: str = "UTC",
+    ) -> dict[str, Any]: ...
+
+    def list_tenants(self) -> list[dict[str, Any]]: ...
+
+    def get_tenant_emergency_stop(self, tenant_id: str) -> dict[str, Any]: ...
+
+    def set_tenant_emergency_stop(
+        self,
+        tenant_id: str,
+        *,
+        active: bool,
+        reason: str,
+        actor: str,
+        actor_role: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def append_tenant_decision(
+        self,
+        tenant_id: str,
+        *,
+        action: str,
+        plan_id: str,
+        reason: str,
+        author: str,
+    ) -> dict[str, Any]: ...
+
+    def list_outbox(
+        self, tenant_id: str | None = None, *, status: str | None = None
+    ) -> list[dict[str, Any]]: ...
+
+    def drain_outbox(
+        self,
+        tenant_id: str,
+        publisher: Callable[[dict[str, Any]], None],
+        *,
+        limit: int = 50,
+        claim_timeout_s: float = 60.0,
+    ) -> dict[str, Any]: ...
+
+    def verify_immutability_triggers(self) -> bool: ...
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -134,6 +190,15 @@ class LedgerDatabase:
         with self._connect() as conn:
             conn.executescript(_DDL_TABLES)
             conn.executescript(_DDL_TRIGGERS)
+            self._ensure_outbox_claim_columns(conn)
+
+    @staticmethod
+    def _ensure_outbox_claim_columns(conn: sqlite3.Connection) -> None:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(outbox_events)").fetchall()}
+        if "claimed_at" not in cols:
+            conn.execute("ALTER TABLE outbox_events ADD COLUMN claimed_at TEXT")
+        if "claim_token" not in cols:
+            conn.execute("ALTER TABLE outbox_events ADD COLUMN claim_token TEXT")
 
     def _open_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
@@ -500,19 +565,44 @@ class LedgerDatabase:
             for r in rows
         ]
 
-    def drain_outbox(
-        self, tenant_id: str, publisher: Callable[[dict[str, Any]], None], *, limit: int = 50
-    ) -> dict[str, Any]:
-        """Deliver pending outbox events reliably; mark delivered or record retry error."""
+    def _claim_outbox_batch(
+        self, tenant_id: str, *, limit: int, claim_timeout_s: float
+    ) -> tuple[str, list[sqlite3.Row]]:
+        now = datetime.now(UTC)
+        cutoff_iso = (now - timedelta(seconds=max(0.0, claim_timeout_s))).isoformat()
+        claim_token = uuid.uuid4().hex
         with self._lock, self._connect() as conn:
             self._require_tenant(conn, tenant_id)
+            conn.execute(
+                "UPDATE outbox_events SET status = 'pending', claimed_at = NULL, "
+                "claim_token = NULL "
+                "WHERE tenant_id = ? AND status = 'in_flight' AND claimed_at <= ?",
+                (tenant_id, cutoff_iso),
+            )
             rows = conn.execute(
-                "SELECT event_id, tenant_id, event_type, payload_json FROM outbox_events "
-                "WHERE tenant_id = ? AND status = 'pending' ORDER BY created_at ASC LIMIT ?",
-                (tenant_id, max(1, limit)),
+                "UPDATE outbox_events SET status = 'in_flight', claimed_at = ?, claim_token = ? "
+                "WHERE event_id IN ("
+                "SELECT event_id FROM outbox_events WHERE tenant_id = ? AND status = 'pending' "
+                "ORDER BY created_at ASC, event_id ASC LIMIT ?"
+                ") AND status = 'pending' "
+                "RETURNING event_id, tenant_id, event_type, payload_json",
+                (now.isoformat(), claim_token, tenant_id, max(1, limit)),
             ).fetchall()
-        delivered = 0
-        failed = 0
+        return claim_token, rows
+
+    def drain_outbox(
+        self,
+        tenant_id: str,
+        publisher: Callable[[dict[str, Any]], None],
+        *,
+        limit: int = 50,
+        claim_timeout_s: float = 60.0,
+    ) -> dict[str, Any]:
+        """Claim pending outbox events atomically and deliver without double-delivery."""
+        claim_token, rows = self._claim_outbox_batch(
+            tenant_id, limit=limit, claim_timeout_s=claim_timeout_s
+        )
+        delivered, failed = 0, 0
         for r in rows:
             event = {
                 "event_id": r["event_id"],
@@ -524,21 +614,29 @@ class LedgerDatabase:
                 publisher(event)
             except Exception as exc:
                 failed += 1
-                with self._lock, self._connect() as conn:
-                    conn.execute(
-                        "UPDATE outbox_events SET attempts = attempts + 1, last_error = ? "
-                        "WHERE event_id = ?",
-                        (str(exc)[:240], r["event_id"]),
-                    )
+                self._release_outbox_row(r["event_id"], claim_token, error=str(exc)[:240])
             else:
                 delivered += 1
-                with self._lock, self._connect() as conn:
-                    conn.execute(
-                        "UPDATE outbox_events SET status = 'delivered', attempts = attempts + 1, "
-                        "delivered_at = ? WHERE event_id = ?",
-                        (_now_iso(), r["event_id"]),
-                    )
+                self._complete_outbox_row(r["event_id"], claim_token)
         return {"tenant_id": tenant_id, "delivered": delivered, "failed": failed}
+
+    def _complete_outbox_row(self, event_id: str, claim_token: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE outbox_events SET status = 'delivered', attempts = attempts + 1, "
+                "delivered_at = ?, claimed_at = NULL, claim_token = NULL "
+                "WHERE event_id = ? AND claim_token = ?",
+                (_now_iso(), event_id, claim_token),
+            )
+
+    def _release_outbox_row(self, event_id: str, claim_token: str, *, error: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE outbox_events SET status = 'pending', attempts = attempts + 1, "
+                "last_error = ?, claimed_at = NULL, claim_token = NULL "
+                "WHERE event_id = ? AND claim_token = ?",
+                (error, event_id, claim_token),
+            )
 
     def verify_immutability_triggers(self) -> bool:
         """Probe SQLite trigger enforcement by asserting UPDATE & DELETE fail inside rollback."""
@@ -575,9 +673,25 @@ class LedgerDatabase:
             conn.close()
 
 
+def open_ledger_backend(*, db_path: Path, database_url: str | None = None) -> LedgerBackend:
+    """Instantiate PostgreSQL 16 ledger when QOIMA_DATABASE_URL is set, else SQLite WAL."""
+    raw_url = database_url if database_url is not None else os.environ.get("QOIMA_DATABASE_URL", "")
+    url = raw_url.strip()
+    if not url or url.startswith("sqlite:"):
+        return LedgerDatabase(db_path)
+    if url.startswith(("postgresql://", "postgres://")):
+        from app.storage.ledger_pg import PostgresLedgerDatabase
+
+        return PostgresLedgerDatabase(url)
+    scheme = url.split(":", 1)[0]
+    raise InvalidInputError(f"Unsupported ledger database URL scheme {scheme!r}")
+
+
 __all__ = [
     "GENESIS_SHA256",
+    "LedgerBackend",
     "LedgerDatabase",
     "TenantConflictError",
     "TenantNotFoundError",
+    "open_ledger_backend",
 ]

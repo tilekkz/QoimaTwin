@@ -1,7 +1,8 @@
-"""VDA 5050 v2/v3 MQTT fleet adapter synced with ControlCommandStore & Emergency Stop."""
+"""VDA 5050 v2 camelCase MQTT fleet adapter (in-process bus) synced with Control Mode."""
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from collections import defaultdict
@@ -9,12 +10,21 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic.alias_generators import to_camel
 
-from app.contracts.base import FrozenModel, NonEmptyStr
+from app.contracts.base import NonEmptyStr
 from app.errors import AppError, InvalidInputError
 from app.v3.control_commands import ControlCommandStore
+from app.v3.integrations.mqtt_bus import (
+    InMemoryMqttBus,
+    MqttBus,
+    PahoMqttBus,
+    open_mqtt_bus_from_env,
+)
 from app.v3.live_stream import LiveShiftHub
+
+logger = logging.getLogger(__name__)
 
 EStopState = Literal["NONE", "AUTOACK", "MANUAL", "REMOTE"]
 
@@ -42,21 +52,41 @@ class FleetAdapterError(AppError):
     http_status = 409
 
 
-class Vda5050Action(FrozenModel):
+class Vda5050Model(BaseModel):
+    """Frozen strict base model emitting standard VDA 5050 2.x camelCase JSON."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        strict=True,
+        alias_generator=to_camel,
+        populate_by_name=True,
+    )
+
+
+class Vda5050ActionParameter(Vda5050Model):
+    key: NonEmptyStr
+    value: Any
+
+
+class Vda5050Action(Vda5050Model):
     action_type: NonEmptyStr
     action_id: NonEmptyStr
     blocking_type: Literal["NONE", "SOFT", "HARD"] = "HARD"
-    action_parameters: dict[str, Any] = Field(default_factory=dict)
+    action_parameters: Annotated[
+        tuple[Vda5050ActionParameter, ...],
+        BeforeValidator(_as_models(Vda5050ActionParameter)),
+    ] = ()
 
 
-class Vda5050Node(FrozenModel):
+class Vda5050Node(Vda5050Model):
     node_id: NonEmptyStr
     sequence_id: int
     released: bool = True
     actions: Annotated[tuple[Vda5050Action, ...], BeforeValidator(_as_models(Vda5050Action))] = ()
 
 
-class Vda5050Edge(FrozenModel):
+class Vda5050Edge(Vda5050Model):
     edge_id: NonEmptyStr
     sequence_id: int
     start_node_id: NonEmptyStr
@@ -64,7 +94,7 @@ class Vda5050Edge(FrozenModel):
     released: bool = True
 
 
-class Vda5050Order(FrozenModel):
+class Vda5050Order(Vda5050Model):
     """VDA 5050 transport order dispatched to an AMR."""
 
     header_id: int
@@ -78,7 +108,7 @@ class Vda5050Order(FrozenModel):
     edges: Annotated[tuple[Vda5050Edge, ...], BeforeValidator(_as_models(Vda5050Edge))] = ()
 
 
-class Vda5050InstantAction(FrozenModel):
+class Vda5050InstantAction(Vda5050Model):
     header_id: int
     timestamp: NonEmptyStr
     version: str = "2.1.0"
@@ -87,7 +117,7 @@ class Vda5050InstantAction(FrozenModel):
     actions: Annotated[tuple[Vda5050Action, ...], BeforeValidator(_as_models(Vda5050Action))]
 
 
-class Vda5050AgvPosition(FrozenModel):
+class Vda5050AgvPosition(Vda5050Model):
     x: float
     y: float
     theta: float = 0.0
@@ -95,12 +125,12 @@ class Vda5050AgvPosition(FrozenModel):
     position_initialized: bool = True
 
 
-class Vda5050SafetyState(FrozenModel):
+class Vda5050SafetyState(Vda5050Model):
     e_stop: EStopState = "NONE"
     field_violation: bool = False
 
 
-class Vda5050State(FrozenModel):
+class Vda5050State(Vda5050Model):
     """VDA 5050 robot state telemetry message published on `.../state`."""
 
     header_id: int
@@ -135,36 +165,12 @@ class Vda5050State(FrozenModel):
     errors: Annotated[tuple[str, ...], BeforeValidator(_as_tuple)] = ()
 
 
-class InMemoryMqttBus:
-    """Thread-safe local MQTT topic broker preserving published message history."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._subs: dict[str, list[Callable[[str, dict[str, Any]], None]]] = defaultdict(list)
-        self._history: list[tuple[str, dict[str, Any]]] = []
-
-    def subscribe(self, topic: str, handler: Callable[[str, dict[str, Any]], None]) -> None:
-        with self._lock:
-            self._subs[topic].append(handler)
-
-    def publish(self, topic: str, payload: dict[str, Any]) -> None:
-        with self._lock:
-            self._history.append((topic, dict(payload)))
-            handlers = list(self._subs.get(topic, ()))
-        for handler in handlers:
-            handler(topic, dict(payload))
-
-    def history(self, topic_prefix: str = "") -> list[tuple[str, dict[str, Any]]]:
-        with self._lock:
-            return [(t, p) for t, p in self._history if t.startswith(topic_prefix)]
-
-
 class Vda5050FleetAdapter:
-    """Coordinates N-6 ControlCommands and Emergency Stop with VDA 5050 robots."""
+    """Coordinates N-6 ControlCommands and E-STOP with VDA 5050 robots."""
 
     def __init__(
         self,
-        bus: InMemoryMqttBus,
+        bus: MqttBus,
         *,
         control_store: ControlCommandStore | None = None,
         live_hub: LiveShiftHub | None = None,
@@ -175,7 +181,7 @@ class Vda5050FleetAdapter:
         self._lock = threading.Lock()
         self._robots: dict[str, dict[str, Any]] = {}
         self._order_to_command: dict[str, str] = {}
-        self._header_seq = 0
+        self._header_seqs: dict[tuple[str, str], int] = defaultdict(int)
         self._tick_seq = 0
 
     def register_robot(self, manufacturer: str, serial_number: str) -> dict[str, Any]:
@@ -192,9 +198,11 @@ class Vda5050FleetAdapter:
                 self.bus.subscribe(state_topic, self._on_state_message)
             return dict(self._robots[key])
 
-    def _next_header(self) -> int:
-        self._header_seq += 1
-        return self._header_seq
+    def _next_header(self, robot_key: str, channel: str) -> int:
+        with self._lock:
+            key = (robot_key, channel)
+            self._header_seqs[key] += 1
+            return self._header_seqs[key]
 
     def _on_state_message(self, _topic: str, payload: dict[str, Any]) -> None:
         state = Vda5050State.model_validate(payload)
@@ -205,7 +213,7 @@ class Vda5050FleetAdapter:
                 key,
                 {"manufacturer": state.manufacturer, "serial_number": state.serial_number},
             )
-            entry["state"] = state.model_dump(mode="json")
+            entry["state"] = state.model_dump(mode="json", by_alias=True)
             self._tick_seq += 100_000
             tick = self._tick_seq
             if state.order_completed and state.order_id in self._order_to_command:
@@ -221,6 +229,7 @@ class Vda5050FleetAdapter:
                 operation={
                     "node": state.last_node_id,
                     "driving": state.driving,
+                    "paused": state.paused,
                     "e_stop": state.safety_state.e_stop,
                     "battery": state.battery_charge,
                 },
@@ -245,8 +254,9 @@ class Vda5050FleetAdapter:
         to_slot_id: str,
     ) -> Vda5050Order:
         order_id = f"vda-{uuid.uuid4().hex[:10]}"
+        header_id = self._next_header(f"{manufacturer}/{serial_number}", "order")
         return Vda5050Order(
-            header_id=self._next_header(),
+            header_id=header_id,
             timestamp=datetime.now(UTC).isoformat(),
             manufacturer=manufacturer,
             serial_number=serial_number,
@@ -303,46 +313,69 @@ class Vda5050FleetAdapter:
         )
         with self._lock:
             self._order_to_command[order.order_id] = command_id
-        self.bus.publish(
-            vda_topic(manufacturer, serial_number, "order"), order.model_dump(mode="json")
+        order_payload = order.model_dump(mode="json", by_alias=True)
+        self.bus.publish(vda_topic(manufacturer, serial_number, "order"), order_payload, qos=1)
+        return {"command": dispatched, "vda5050_order": order_payload}
+
+    def _build_estop_instant_action(
+        self, manufacturer: str, serial_number: str, reason: str
+    ) -> Vda5050InstantAction:
+        header_id = self._next_header(f"{manufacturer}/{serial_number}", "instantActions")
+        return Vda5050InstantAction(
+            header_id=header_id,
+            timestamp=datetime.now(UTC).isoformat(),
+            manufacturer=manufacturer,
+            serial_number=serial_number,
+            actions=(
+                Vda5050Action(
+                    action_type="startPause",
+                    action_id=f"pause-{uuid.uuid4().hex[:8]}",
+                    blocking_type="HARD",
+                    action_parameters=(Vda5050ActionParameter(key="reason", value=reason),),
+                ),
+                Vda5050Action(
+                    action_type="cancelOrder",
+                    action_id=f"cancel-{uuid.uuid4().hex[:8]}",
+                    blocking_type="HARD",
+                ),
+            ),
         )
-        return {"command": dispatched, "vda5050_order": order.model_dump(mode="json")}
+
+    def halt_all_robots(self, *, reason: str) -> tuple[list[str], list[str]]:
+        """Broadcast standard VDA 5050 startPause+cancelOrder instantActions per robot."""
+        with self._lock:
+            robots = [(r["manufacturer"], r["serial_number"]) for r in self._robots.values()]
+        halted: list[str] = []
+        failed: list[str] = []
+        for mfr, serial in robots:
+            robot_key = f"{mfr}/{serial}"
+            instant = self._build_estop_instant_action(mfr, serial, reason)
+            try:
+                self.bus.publish(
+                    vda_topic(mfr, serial, "instantActions"),
+                    instant.model_dump(mode="json", by_alias=True),
+                    qos=1,
+                )
+            except Exception:
+                logger.exception("Failed to publish VDA 5050 stop to %s", robot_key)
+                failed.append(robot_key)
+            else:
+                halted.append(robot_key)
+        return halted, failed
 
     def broadcast_emergency_stop(
         self, *, reason: str, actor: str = "operator", actor_role: str | None = None
     ) -> dict[str, Any]:
-        """Trigger N-6 E-STOP and broadcast VDA 5050 emergencyStop to every robot."""
-        control_state: dict[str, Any] | None = None
-        if self.control_store is not None:
-            control_state = self.control_store.trigger_emergency_stop(
-                reason=reason, actor=actor, actor_role=actor_role
-            )
-        with self._lock:
-            robots = [(r["manufacturer"], r["serial_number"]) for r in self._robots.values()]
-        halted: list[str] = []
-        for mfr, serial in robots:
-            instant = Vda5050InstantAction(
-                header_id=self._next_header(),
-                timestamp=datetime.now(UTC).isoformat(),
-                manufacturer=mfr,
-                serial_number=serial,
-                actions=(
-                    Vda5050Action(
-                        action_type="emergencyStop",
-                        action_id=f"estop-{uuid.uuid4().hex[:8]}",
-                        action_parameters={"reason": reason},
-                    ),
-                    Vda5050Action(
-                        action_type="cancelOrder",
-                        action_id=f"cancel-{uuid.uuid4().hex[:8]}",
-                    ),
-                ),
-            )
-            self.bus.publish(
-                vda_topic(mfr, serial, "instantActions"), instant.model_dump(mode="json")
-            )
-            halted.append(f"{mfr}/{serial}")
-        return {"halted_robots": halted, "control_emergency_stop": control_state}
+        """Trigger N-6 E-STOP and broadcast standard VDA 5050 pause/cancel actions."""
+        from app.v3.emergency import trigger_global_emergency_stop
+
+        return trigger_global_emergency_stop(
+            reason=reason,
+            actor=actor,
+            actor_role=actor_role,
+            control_store=self.control_store,
+            fleet_adapter=self,
+        )
 
     def list_robots(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -353,14 +386,19 @@ __all__ = [
     "EStopState",
     "FleetAdapterError",
     "InMemoryMqttBus",
+    "MqttBus",
+    "PahoMqttBus",
     "Vda5050Action",
+    "Vda5050ActionParameter",
     "Vda5050AgvPosition",
     "Vda5050Edge",
     "Vda5050FleetAdapter",
     "Vda5050InstantAction",
+    "Vda5050Model",
     "Vda5050Node",
     "Vda5050Order",
     "Vda5050SafetyState",
     "Vda5050State",
+    "open_mqtt_bus_from_env",
     "vda_topic",
 ]

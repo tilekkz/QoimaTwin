@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, FastAPI, Request
 from pydantic import Field
 
@@ -15,11 +16,11 @@ from app.errors import InvalidInputError
 from app.storage.canonical_json import parse_json
 from app.v3.control_commands import ControlCommandStore
 from app.v3.integrations.amr_emulator import EmulatedAmrRobot
-from app.v3.integrations.vda5050 import InMemoryMqttBus, Vda5050FleetAdapter
+from app.v3.integrations.mqtt_bus import MqttBus, open_mqtt_bus_from_env
+from app.v3.integrations.vda5050 import Vda5050FleetAdapter
 from app.v3.integrations.wms_webhooks import (
     WmsWebhookIngestor,
     WmsWebhookPayload,
-    verify_wms_signature,
 )
 from app.v3.live_stream import LiveShiftHub
 
@@ -28,6 +29,7 @@ class RobotRegisterRequest(FrozenModel):
     manufacturer: NonEmptyStr = "QoimaRobotics"
     serial_number: NonEmptyStr
     initial_node: NonEmptyStr = "HOME"
+    emulate: bool = True
 
 
 class FleetDispatchRequest(FrozenModel):
@@ -48,7 +50,7 @@ class FleetEmergencyStopRequest(FrozenModel):
 @dataclass
 class IntegrationContext:
     wms_ingestor: WmsWebhookIngestor
-    mqtt_bus: InMemoryMqttBus
+    mqtt_bus: MqttBus
     fleet_adapter: Vda5050FleetAdapter
     emulators: dict[str, EmulatedAmrRobot]
 
@@ -64,36 +66,42 @@ def _register_wms_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.post("/wms/events")
     async def ingest_wms_event(request: Request) -> dict[str, Any]:
         raw_body = await request.body()
-        verify_wms_signature(
-            ctx.wms_ingestor.secret,
-            request.headers.get("x-wms-timestamp"),
-            request.headers.get("x-wms-signature"),
-            raw_body,
-        )
-        try:
-            parsed = parse_json(raw_body)
-        except Exception as exc:
-            raise InvalidInputError("Invalid WMS JSON webhook body") from exc
-        payload = WmsWebhookPayload.model_validate(parsed)
-        return ctx.wms_ingestor.ingest(payload)
+        ts_header = request.headers.get("x-wms-timestamp")
+        sig_header = request.headers.get("x-wms-signature")
+
+        def _process() -> dict[str, Any]:
+            ctx.wms_ingestor.verify_and_record_request(ts_header, sig_header, raw_body)
+            try:
+                parsed = parse_json(raw_body)
+            except Exception as exc:
+                raise InvalidInputError("Invalid WMS JSON webhook body") from exc
+            payload = WmsWebhookPayload.model_validate(parsed)
+            return ctx.wms_ingestor.ingest(payload)
+
+        return await anyio.to_thread.run_sync(_process)
 
     @router.get("/wms/events")
-    async def list_wms_events() -> dict[str, Any]:
+    def list_wms_events() -> dict[str, Any]:
         events = ctx.wms_ingestor.list_events()
         return {"events": events, "total": len(events)}
 
 
 def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.get("/fleet/robots")
-    async def list_fleet_robots() -> dict[str, Any]:
+    def list_fleet_robots() -> dict[str, Any]:
         robots = ctx.fleet_adapter.list_robots()
-        return {"robots": robots, "total": len(robots)}
+        return {
+            "robots": robots,
+            "total": len(robots),
+            "transport": ctx.mqtt_bus.transport_name,
+            "mqtt_connected": ctx.mqtt_bus.is_connected,
+        }
 
     @router.post("/fleet/robots", status_code=201)
-    async def register_fleet_robot(body: RobotRegisterRequest) -> dict[str, Any]:
+    def register_fleet_robot(body: RobotRegisterRequest) -> dict[str, Any]:
         key = f"{body.manufacturer}/{body.serial_number}"
         reg = ctx.fleet_adapter.register_robot(body.manufacturer, body.serial_number)
-        if key not in ctx.emulators:
+        if body.emulate and key not in ctx.emulators:
             ctx.emulators[key] = EmulatedAmrRobot(
                 ctx.mqtt_bus,
                 body.manufacturer,
@@ -104,9 +112,7 @@ def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
         return {"robot": reg}
 
     @router.post("/fleet/dispatch")
-    async def dispatch_fleet_command(
-        body: FleetDispatchRequest, request: Request
-    ) -> dict[str, Any]:
+    def dispatch_fleet_command(body: FleetDispatchRequest, request: Request) -> dict[str, Any]:
         actor, actor_role = _actor_identity(request)
         return ctx.fleet_adapter.dispatch_command(
             body.command_id,
@@ -119,7 +125,7 @@ def _register_fleet_routes(router: APIRouter, ctx: IntegrationContext) -> None:
 
 def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -> None:
     @router.post("/fleet/robots/{serial_number}/step")
-    async def step_fleet_robot(
+    def step_fleet_robot(
         serial_number: str, body: RobotStepRequest | None = None
     ) -> dict[str, Any]:
         cfg = body or RobotStepRequest()
@@ -128,15 +134,19 @@ def _register_fleet_control_routes(router: APIRouter, ctx: IntegrationContext) -
         if emulator is None:
             raise InvalidInputError(f"Unknown emulated robot {key!r}")
         state = emulator.step(cfg.steps)
-        return {"state": state.model_dump(mode="json")}
+        return {"state": state.model_dump(mode="json", by_alias=True)}
 
     @router.post("/fleet/emergency-stop")
-    async def fleet_emergency_stop(
-        body: FleetEmergencyStopRequest, request: Request
-    ) -> dict[str, Any]:
+    def fleet_emergency_stop(body: FleetEmergencyStopRequest, request: Request) -> dict[str, Any]:
+        from app.v3.emergency import trigger_global_emergency_stop
+
         actor, actor_role = _actor_identity(request)
-        return ctx.fleet_adapter.broadcast_emergency_stop(
-            reason=body.reason, actor=actor, actor_role=actor_role
+        return trigger_global_emergency_stop(
+            reason=body.reason,
+            actor=actor,
+            actor_role=actor_role,
+            control_store=ctx.fleet_adapter.control_store,
+            fleet_adapter=ctx.fleet_adapter,
         )
 
 
@@ -147,6 +157,7 @@ def attach_integration_routes(
     live_hub: LiveShiftHub | None = None,
     control_store: ControlCommandStore | None = None,
     wms_secret: str | None = None,
+    mqtt_bus: MqttBus | None = None,
 ) -> IntegrationContext:
     """Mount `/api/v3/integrations/*` WMS webhook and VDA 5050 AMR fleet routes."""
     secret = (
@@ -154,7 +165,7 @@ def attach_integration_routes(
         if wms_secret is not None
         else os.environ.get("QOIMA_WMS_WEBHOOK_SECRET", "").strip()
     )
-    bus = InMemoryMqttBus()
+    bus = mqtt_bus if mqtt_bus is not None else open_mqtt_bus_from_env()
     ctx = IntegrationContext(
         wms_ingestor=WmsWebhookIngestor(
             store_root / "wms_events.jsonl", live_hub=live_hub, secret=secret

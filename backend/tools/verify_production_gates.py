@@ -291,7 +291,7 @@ def _gate_observability_security() -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         auth = AuthConfig(
-            secret="gate-stage9-secret",
+            secret="gate-stage9-secret-32-bytes-minimum!!",
             users={
                 "op": UserCredential("op", ROLE_OPERATOR, hash_password("op-pass")),
                 "adm": UserCredential("adm", ROLE_ADMIN, hash_password("adm-pass")),
@@ -371,7 +371,7 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         secret = "gate-wms-secret"
-        app = create_app(store_root=Path(tmp_dir) / "store", wms_secret=secret)
+        app = create_app(store_root=Path(tmp_dir) / "store", wms_secret=secret, auth=None)
         client = TestClient(app)
         body = json.dumps(
             {
@@ -418,16 +418,15 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
         estop_res = client.post(
             "/api/v3/integrations/fleet/emergency-stop", json={"reason": "gate-halt"}
         ).json()
-        robot_estop = client.get("/api/v3/integrations/fleet/robots").json()["robots"][0]["state"][
-            "safety_state"
-        ]["e_stop"]
+        robot_state = client.get("/api/v3/integrations/fleet/robots").json()["robots"][0]["state"]
+        robot_paused = robot_state["paused"] is True and robot_state["driving"] is False
         passed = (
             bad_sig
             and ok_wms
             and d_ok
             and done_status == "completed"
             and estop_res["halted_robots"]
-            and robot_estop == "MANUAL"
+            and robot_paused
         )
     return {
         "gate": "wms_webhooks_and_vda5050_fleet",
@@ -436,7 +435,7 @@ def _gate_wms_vda5050_fleet() -> dict[str, Any]:
             "bad_signature_401": bad_sig,
             "signed_wms_ok": ok_wms,
             "vda5050_completed": done_status == "completed",
-            "fleet_estop_manual": robot_estop == "MANUAL",
+            "fleet_estop_paused": robot_paused,
         },
     }
 
@@ -445,21 +444,40 @@ def _gate_relational_multi_warehouse() -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
     from app.api import create_app
+    from app.api.auth import ROLE_ADMIN, AuthConfig, UserCredential, hash_password
 
     pg_sql = _BACKEND_ROOT / "migrations" / "postgres" / "0001_init_v3_immutable_outbox.sql"
     sql_ok = pg_sql.exists() and "prevent_audit_mutation" in pg_sql.read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp_dir:
-        app = create_app(store_root=Path(tmp_dir) / "store")
+        auth = AuthConfig(
+            secret="gate-stage11-admin-secret-32-bytes-min!",
+            users={"adm": UserCredential("adm", ROLE_ADMIN, hash_password("adm-pass"))},
+        )
+        app = create_app(store_root=Path(tmp_dir) / "store", auth=auth)
         client = TestClient(app)
+        tok = client.post(
+            "/api/v3/auth/login", json={"username": "adm", "password": "adm-pass"}
+        ).json()["access_token"]
+        hdr = {"Authorization": f"Bearer {tok}"}
         triggers_ok = bool(app.state.ledger_db.verify_immutability_triggers())
-        client.post("/api/v3/tenants", json={"tenant_id": "wh-a", "name": "Almaty Hub"})
-        client.post("/api/v3/tenants", json={"tenant_id": "wh-b", "name": "Astana Hub"})
-        client.post("/api/v3/tenants/wh-a/emergency-stop", json={"reason": "zone_a_check"})
-        estop_a = client.get("/api/v3/tenants/wh-a/emergency-stop").json()["active"]
-        estop_b = client.get("/api/v3/tenants/wh-b/emergency-stop").json()["active"]
-        outbox_before = client.get("/api/v3/tenants/wh-a/outbox?status=pending").json()["total"]
-        drain = client.post("/api/v3/tenants/wh-a/outbox/drain").json()
-        outbox_after = client.get("/api/v3/tenants/wh-a/outbox?status=pending").json()["total"]
+        client.post(
+            "/api/v3/tenants", json={"tenant_id": "wh-a", "name": "Almaty Hub"}, headers=hdr
+        )
+        client.post(
+            "/api/v3/tenants", json={"tenant_id": "wh-b", "name": "Astana Hub"}, headers=hdr
+        )
+        client.post(
+            "/api/v3/tenants/wh-a/emergency-stop", json={"reason": "zone_a_check"}, headers=hdr
+        )
+        estop_a = client.get("/api/v3/tenants/wh-a/emergency-stop", headers=hdr).json()["active"]
+        estop_b = client.get("/api/v3/tenants/wh-b/emergency-stop", headers=hdr).json()["active"]
+        outbox_before = client.get(
+            "/api/v3/tenants/wh-a/outbox?status=pending", headers=hdr
+        ).json()["total"]
+        drain = client.post("/api/v3/tenants/wh-a/outbox/drain", headers=hdr).json()
+        outbox_after = client.get("/api/v3/tenants/wh-a/outbox?status=pending", headers=hdr).json()[
+            "total"
+        ]
         passed = (
             sql_ok
             and triggers_ok

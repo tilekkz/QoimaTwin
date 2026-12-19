@@ -35,7 +35,7 @@ def test_unknown_http_run_does_not_load_broken_server_registration(
         raise InvalidInputError("server-owned source evidence unavailable")
 
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", unavailable)
-    with TestClient(create_app(tmp_path), raise_server_exceptions=False) as client:
+    with TestClient(create_app(tmp_path, auth=None), raise_server_exceptions=False) as client:
         response = client.get("/api/v3/coordinator-runs/" + "0" * 64 + suffix)
     assert response.status_code == 404, response.text
     assert calls == []
@@ -54,7 +54,7 @@ def test_known_http_run_has_server_corruption_when_fresh_registration_fails(
 
     monkeypatch.setattr(api_coordinator_registry, "freeze_profile", unavailable)
     with TestClient(
-        create_app(coordinator_api.store.root, processor=coordinator_api.processor),
+        create_app(coordinator_api.store.root, processor=coordinator_api.processor, auth=None),
         raise_server_exceptions=False,
     ) as client:
         response = client.get(coordinator_api.base + suffix)
