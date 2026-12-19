@@ -62,3 +62,9 @@ Legacy V2 полностью удалён с обеих сторон (см. `bac
 
 ## CI и инфраструктура
 В `main` добавлены интеграционные проверки на живых контейнерах (`postgres-integration` PG 16, `mqtt-integration` Mosquitto 2, `redis-integration` Redis 7), а `docker-compose.yml` включает `postgres`, `redis`, `mosquitto` и `backend`.
+
+---
+
+## План поэтапного улучшения 3D-моделей и анимаций
+Подробное предложение по переходу от текущих шарнирных моделей к PBR и `SkinnedMesh` + MoCap (4 этапа, бюджет FPS, маппинг на `coordinatorRun.ts`):
+- [`docs/v3/3d-realism-and-animation-roadmap-for-tilek.md`](3d-realism-and-animation-roadmap-for-tilek.md)
