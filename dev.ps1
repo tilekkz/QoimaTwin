@@ -17,12 +17,16 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
 }
 if (-not (Test-Path 'frontend/node_modules')) { npm ci --prefix frontend }
 
+if (-not $env:QOIMA_AUTH_SECRET -and -not $env:QOIMA_AUTH_DISABLED) {
+  $env:QOIMA_AUTH_DISABLED = '1'
+}
+
 $backend = Start-Process @api -WorkingDirectory backend -NoNewWindow -PassThru
 try {
   # Pages call /api on load: start Vite only once the API answers (60 s budget covers a first uv sync).
   $deadline = (Get-Date).AddSeconds(60)
   while ($true) {
-    try { Invoke-WebRequest 'http://127.0.0.1:8000/api/v3/warehouses' -TimeoutSec 2 | Out-Null; break } catch {}
+    try { Invoke-WebRequest 'http://127.0.0.1:8000/health/ready' -TimeoutSec 2 | Out-Null; break } catch {}
     if ($backend.HasExited -or (Get-Date) -gt $deadline) { throw 'Backend API did not start on 127.0.0.1:8000' }
     Start-Sleep -Milliseconds 300
   }
