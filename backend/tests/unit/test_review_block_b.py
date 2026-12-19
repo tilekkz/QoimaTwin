@@ -366,8 +366,12 @@ def test_fix10_container_configs_enforce_single_worker() -> None:
 
     assert '"--workers", "1"' in dockerfile
     assert '"--workers", "2"' not in dockerfile
-    assert '"--workers", "1"' in compose
-    assert '"--workers", "1"' in compose_ai
+    assert '"--workers", "2"' not in compose
+    assert "${QOIMA_WORKERS:-1}" in compose
+    assert "QOIMA_REDIS_URL:" in compose
+    assert '"--workers", "2"' not in compose_ai
+    assert "QOIMA_WORKERS=${QOIMA_WORKERS:-1}" in compose_ai
+    assert "QOIMA_REDIS_URL=" in compose_ai
 
 
 def _iter_api_routes(routes: list[Any], prefix: str = "") -> list[tuple[str, Any]]:
