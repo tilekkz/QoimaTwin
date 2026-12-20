@@ -1,0 +1,173 @@
+/* Filming mode ('режим съёмки') for QoimaTwin V3 (?film=1).
+   Zero effect when data-film="1" is absent. */
+
+body[data-film="1"]{
+ overflow:hidden;
+}
+
+.tw-app[data-film="1"]{
+ overflow:hidden;
+ max-width:100vw;
+}
+
+/* Hide cursor cleanly whenever film UI is hidden (Beats 0–1 or H toggle). */
+body[data-film="1"][data-film-ui="hidden"],
+body[data-film="1"][data-film-ui="hidden"] *{
+ cursor:none!important;
+}
+
+/* Base transition definitions for film UI chrome when revealing/hiding. */
+body[data-film="1"] header.qs-bar,
+.tw-app[data-film="1"] .tw-tl,
+.tw-app[data-film="1"] .tw-tr,
+.tw-app[data-film="1"] .tw-motion-nav,
+.tw-app[data-film="1"] .warehouse-magnifier-toggle{
+ transition:opacity 540ms var(--out) 0ms,transform 620ms var(--spring) 0ms,visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] #tw-ct,
+.tw-app[data-film="1"] #tw-shift,
+.tw-app[data-film="1"] #tw-mini-box,
+.tw-app[data-film="1"] .tw-sheet-left{
+ transition:opacity 560ms var(--out) 120ms,transform 640ms var(--spring) 120ms,visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] .tw-sheet-right{
+ transition:opacity 560ms var(--out) 240ms,transform 640ms var(--spring) 240ms,visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] .tw-dock{
+ transition:opacity 540ms var(--out) 360ms,transform 620ms var(--spring) 360ms,visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] #tw-layer{
+ transition:opacity 580ms var(--out) 480ms,visibility 0s 0ms;
+}
+
+/* Instant state (initial ?beat=N jump or reset) avoids any first-frame UI flash. */
+body[data-film="1"][data-film-instant="true"] header.qs-bar,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-tl,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-tr,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-motion-nav,
+.tw-app[data-film="1"][data-film-instant="true"] #tw-ct,
+.tw-app[data-film="1"][data-film-instant="true"] #tw-shift,
+.tw-app[data-film="1"][data-film-instant="true"] #tw-mini-box,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-sheet-left,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-sheet-right,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-dock,
+.tw-app[data-film="1"][data-film-instant="true"] #tw-layer,
+.tw-app[data-film="1"][data-film-instant="true"] .warehouse-magnifier-toggle{
+ transition-duration:0s!important;
+ transition-delay:0s!important;
+}
+
+/* Hidden UI state (Beat 0, Beat 1, or H toggle off). */
+body[data-film="1"][data-film-ui="hidden"] header.qs-bar,
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-tl,
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-tr,
+.tw-app[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-toggle{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transform:translateY(-22px)!important;
+ transition:opacity 180ms var(--out) 0ms,transform 200ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
+ display:none!important;
+}
+
+/* Keep the magnifier toggle from overlapping open right panels in film mode. */
+.tw-app[data-film="1"][data-right="true"] .warehouse-magnifier-toggle{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+}
+
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-motion-nav{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transform:translate(-50%,-22px)!important;
+ transition:opacity 180ms var(--out) 0ms,transform 200ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-ct,
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-shift,
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-mini-box,
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-sheet-left{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transform:translateX(-32px)!important;
+ transition:opacity 180ms var(--out) 0ms,transform 200ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-sheet-right{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transform:translateX(32px)!important;
+ transition:opacity 180ms var(--out) 0ms,transform 200ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-dock,
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-sheet-bottom,
+.tw-app[data-film="1"][data-film-ui="hidden"] .tw-present{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transform:translateY(28px)!important;
+ transition:opacity 180ms var(--out) 0ms,transform 200ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-layer,
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-hint,
+.tw-app[data-film="1"][data-film-ui="hidden"] #tw-blade{
+ opacity:0!important;
+ visibility:hidden!important;
+ pointer-events:none!important;
+ transition:opacity 180ms var(--out) 0ms,visibility 0s 180ms;
+}
+
+/* Beat 3: emphasise the KPI / Control Tower panel cleanly without inventing data. */
+.tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="control-tower"] #tw-ct[data-open="true"] .tw-ct-card{
+ border-color:rgba(14,128,118,.34);
+ box-shadow:0 2px 6px rgba(14,128,118,.1),0 18px 40px -12px rgba(14,128,118,.26),inset 0 1px 0 rgba(255,255,255,.95);
+}
+
+.tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="control-tower"] #tw-ct[data-open="true"] [data-ct-section="kpi"]{
+ border-color:rgba(14,128,118,.68);
+ box-shadow:0 0 0 2px rgba(14,128,118,.18),0 20px 44px -12px rgba(14,128,118,.32),inset 0 1px 0 rgba(255,255,255,.95);
+}
+
+.tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="control-tower"] .tw-motion-nav{
+ opacity:.45;
+}
+
+/* Keep generous unobstructed warehouse centre at 1440x900 when both side panels are open (Beat 2). */
+@media (max-width:1540px) and (min-width:721px){
+ .tw-app[data-film="1"]{
+  --ct-w:320px;
+ }
+ .tw-app[data-film="1"] .tw-sheet-right{
+  width:336px;
+ }
+}
+
+@media (prefers-reduced-motion:reduce){
+ body[data-film="1"] header.qs-bar,
+ .tw-app[data-film="1"] .tw-tl,
+ .tw-app[data-film="1"] .tw-tr,
+ .tw-app[data-film="1"] .tw-motion-nav,
+ .tw-app[data-film="1"] #tw-ct,
+ .tw-app[data-film="1"] #tw-shift,
+ .tw-app[data-film="1"] #tw-mini-box,
+ .tw-app[data-film="1"] .tw-sheet-left,
+ .tw-app[data-film="1"] .tw-sheet-right,
+ .tw-app[data-film="1"] .tw-dock,
+ .tw-app[data-film="1"] #tw-layer{
+  transition-duration:.01ms!important;
+  transition-delay:0s!important;
+ }
+}

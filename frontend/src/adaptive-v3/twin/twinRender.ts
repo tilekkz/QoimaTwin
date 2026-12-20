@@ -63,6 +63,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  let inventory:ReturnType<typeof createTwinInventoryScene>|undefined;
  let motion:TwinShiftScene|undefined,automation=false,selectedRobot:string|null=null;
  const robotsListeners=new Set<()=>void>();
+ let filmCam:THREE.PerspectiveCamera|null=null,filmFullBleed=false,filmRingPos:XYZ|null=null,filmRingAlpha=0;
  const motionLights=new Map<THREE.Object3D,number>();
  const zoneEdgesA=new Map<string,THREE.BufferGeometry>(),zoneEdgesB=new Map<string,THREE.BufferGeometry>();
  const overlay=new THREE.Scene(),owned:(THREE.BufferGeometry|THREE.Material)[]=[];
@@ -151,6 +152,12 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  // Move markers.
  const wasGroup=new THREE.Group(),newGroup=new THREE.Group(),arcGroup=new THREE.Group(),selBox=new THREE.LineSegments(own(new THREE.EdgesGeometry(new THREE.BoxGeometry(1,1,1))),own(new THREE.LineBasicMaterial({color:ACCENT,depthTest:false})));
  selBox.renderOrder=30;selBox.visible=false;overlay.add(wasGroup,newGroup,arcGroup,selBox);
+ const filmRingInnerMat=own(new THREE.MeshBasicMaterial({color:ACCENT,transparent:true,opacity:0,depthWrite:false,depthTest:false}));
+ const filmRingOuterMat=own(new THREE.MeshBasicMaterial({color:'#3FB3A3',transparent:true,opacity:0,depthWrite:false,depthTest:false}));
+ const filmRingInner=new THREE.Mesh(own(new THREE.RingGeometry(1.82,2.08,48).rotateX(-Math.PI/2)),filmRingInnerMat);
+ const filmRingOuter=new THREE.Mesh(own(new THREE.RingGeometry(2.14,2.62,48).rotateX(-Math.PI/2)),filmRingOuterMat);
+ filmRingInner.renderOrder=19;filmRingOuter.renderOrder=18;
+ const filmRing=new THREE.Group();filmRing.add(filmRingInner,filmRingOuter);filmRing.visible=false;overlay.add(filmRing);
  const place=(o:THREE.Object3D,p:Pose,grow=1)=>{o.position.set(p.position[0],p.position[1]+p.dims[1]/2,p.position[2]);o.rotation.set(0,p.yaw,0);o.scale.set(p.dims[0]*grow,p.dims[1]*grow,p.dims[2]*grow);};
  const unitBox=own(new THREE.BoxGeometry(1,1,1)),unitEdges=own(new THREE.EdgesGeometry(unitBox));
  const wasMat=own(new THREE.LineDashedMaterial({color:GHOST,dashSize:.08,gapSize:.06,depthTest:false})),newFill=own(new THREE.MeshBasicMaterial({color:ACCENT,transparent:true,opacity:.42,depthTest:false})),newEdge=own(new THREE.LineBasicMaterial({color:ACCENT,depthTest:false})),arcMat=own(new THREE.LineBasicMaterial({color:ACCENT,transparent:true,opacity:.85,depthTest:false}));
@@ -346,6 +353,14 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   hl.visible=!!hlVariant&&(mode==='swipe'||hlVariant===variant);
   // A worker gets only the ring: a box round a person reads as a stretched frame from above.
   const f=selectedActor?null:focusPose(variant);selBox.visible=!!f;if(f)place(selBox,f,moves.some(m=>m.id===selected)?1.35:1.15);
+  filmRing.visible=variant==='A'&&!!filmRingPos&&filmRingAlpha>.005;
+  if(filmRing.visible&&filmRingPos){
+   filmRing.position.set(filmRingPos[0],.08,filmRingPos[2]);
+   const pulse=reducedMotion()?1:1+.045*Math.sin(performance.now()*.0032);
+   filmRingOuter.scale.setScalar(pulse);
+   filmRingInnerMat.opacity=.9*filmRingAlpha;
+   filmRingOuterMat.opacity=.32*filmRingAlpha;
+  }
  }
  /** Where the selection stands in this copy: a moved unit, a selected worker, or any other picked object (HU, new slot). */
  function focusPose(v:Variant):Pose|null{
@@ -439,7 +454,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   if(p){const q=project(new THREE.Vector3(p.position[0],p.position[1]+p.dims[1]/2,p.position[2]),vp);rings[v].hidden=!inside(q,sc);rings[v].style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-50%)`;}
  }
  /** The window both warehouses live in: the whole screen minus a margin, and minus the right panels on desktop. */
- function region(W:number,H:number):Rect{const narrow=W<720,m=narrow?8:14,left=narrow?0:insetLeft;return {x:m+left,y:m,w:Math.max(240,W-2*m-left-(narrow?0:inset)),h:H-2*m};}
+ function region(W:number,H:number):Rect{if(filmFullBleed)return {x:0,y:0,w:W,h:H};const narrow=W<720,m=narrow?8:14,left=narrow?0:insetLeft;return {x:m+left,y:m,w:Math.max(240,W-2*m-left-(narrow?0:inset)),h:H-2*m};}
  /** Zoom for a view so the overview framing (a 16:9 window across the warehouse) still fits it: the full width,
   *  and enough height for short wide views. Tall phone views keep the slightly closer framing they had before. */
  const fit=(r:Rect)=>{const a=r.w/r.h;return Math.max(a<1.4?.82:1,.86*a*9/16);};
@@ -460,6 +475,29 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   const frame=Number(document.timeline.currentTime??performance.now());
   if(frame===lastDrawFrame){if(!deferredDraw)deferredDraw=requestAnimationFrame(()=>{deferredDraw=0;if(Number(document.timeline.currentTime??performance.now())!==lastDrawFrame)draw();});return;}
   lastDrawFrame=frame;const {renderer,scene,camera}=ctx,[W,H]=canvasSize(renderer.domElement);if(!W||!H)return;
+  if(filmCam){
+   const list=passes(W,H),vp=list[0]?.vp??{x:0,y:0,w:W,h:H},savedBg=scene.background;
+   let fShift=NO_SHIFT;
+   renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);renderer.setClearColor(GAP);renderer.clear();
+   for(const v of ['A','B'] as Variant[])layers[v].hidden=true;
+   filmCam.aspect=vp.w/Math.max(1,vp.h);filmCam.updateProjectionMatrix();
+   renderer.setScissorTest(true);renderer.setViewport(vp.x,H-vp.y-vp.h,vp.w,vp.h);renderer.setScissor(vp.x,H-vp.y-vp.h,vp.w,vp.h);
+   try{
+    for(let i=0;i<list.length;i++){
+     const p=list[i];
+     filmCam.position.sub(p.shift);filmCam.updateMatrixWorld();fShift=p.shift;
+     motion?.setDetail(true);motion?.setView(filmCam);apply(p.variant);overlayFor(p.variant);
+     if(i>0){scene.background=null;renderer.autoClear=false;}else{scene.background=savedBg;renderer.autoClear=true;}
+     renderer.render(scene,filmCam);
+     renderer.autoClear=false;drawMotion(renderer,scene,filmCam);renderer.render(overlay,filmCam);
+     filmCam.position.add(fShift);filmCam.updateMatrixWorld();fShift=NO_SHIFT;
+    }
+   }finally{
+    if(fShift!==NO_SHIFT){filmCam.position.add(fShift);filmCam.updateMatrixWorld();}
+    scene.background=savedBg;renderer.autoClear=true;renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);apply('A',false);
+   }
+   return;
+  }
   const base=[camera.left,camera.right,camera.top,camera.bottom] as const,span=base[1]-base[0],list=passes(W,H);
   renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);renderer.setClearColor(GAP);renderer.clear();renderer.setScissorTest(true);
   for(const v of ['A','B'] as Variant[])layers[v].hidden=!list.some(p=>p.variant===v);
@@ -652,6 +690,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   setSelected(id:string|null){selected=id;draw();},
   /** Marks a picked object that is neither a moved unit nor a worker, per copy (null clears). */
   setFocus(f:Partial<Record<Variant,Pose>>|null){focus=f;draw();},
+  setFilmCamera(cam:THREE.PerspectiveCamera|null){filmCam=cam;draw();},
+  setFilmFullBleed(on:boolean){if(on===filmFullBleed)return;filmFullBleed=on;version++;draw();},
+  setFilmRing(pos:XYZ|null,alpha=1){filmRingPos=pos;filmRingAlpha=pos?Math.max(0,Math.min(1,alpha)):0;draw();},
+  setHeroVehicle(id:string|null,v:Variant='A'){motion?.setHeroVehicle(id,v);version++;draw();},
+  vehiclePose:(id:string,v:Variant='A')=>motion?.vehiclePose(v,t,id)??null,
   highlightZone,setGateTags,
    dispose(){lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();warmTarget.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
  };

@@ -23,6 +23,7 @@ import {NOT_RUN,PORT_RU,SCENARIOS,STATUS_RU,type PortCount,type ScenarioCard} fr
 import {KIND_RU,buildIndex,search,shortId,type SearchEntry,type SearchHit,type SearchIndex,type SearchKind} from './twinSearch';
 import {SIDE_SHIFT,createTwinRenderer,STATE_COLOR,STATE_RU,VARIANT_TITLE,type Mode,type Move,type Pose,type RunActorTag} from './twinRender';
 import {createControlTower,type ControlTowerHandle} from './twinControlTower';
+import {createFilmController,readFilmBoot,type FilmHandle} from './twinFilm';
 
 const $=<T extends HTMLElement=HTMLElement>(sel:string)=>document.querySelector(sel) as T;
 const $$=<T extends HTMLElement=HTMLElement>(sel:string)=>[...document.querySelectorAll<T>(sel)];
@@ -61,12 +62,14 @@ type Phase='initial'|'loading'|'ready'|'error'|'disposed';
 let phase:Phase='initial',serial=0,controller:AbortController|undefined,bundle:WarehouseBundle|undefined;
 let scene:Awaited<ReturnType<typeof createWarehouseScene>>|undefined,twin:ReturnType<typeof createTwinRenderer>|undefined;
 const pageParams=new URL(location.href).searchParams;
+const filmBoot=readFilmBoot(app);
+let film:FilmHandle|undefined;
 const runId=pageParams.get('run');
 const runBId=pageParams.get('runB');
 const isDualRun=!!(runId&&runBId);
 const urlMode=pageParams.get('mode') as Mode;
 let mode:Mode=asMode(urlMode);
-let t=isDualRun?0:85,playing=!reduced.matches&&!document.hidden,speed=4,last=0,raf=0,split=.5,moves:Move[]=[],nowKey='',selectedId:string|null=null;
+let t=filmBoot.active?filmBoot.startTime_s:isDualRun?0:85,playing=!reduced.matches&&!document.hidden,speed=filmBoot.active?1:4,last=0,raf=0,split=.5,moves:Move[]=[],nowKey='',selectedId:string|null=null;
 let slottingMoves:Move[]=[],layoutCandidate:WarehouseLayoutPlan|null=null,layoutEnabled=false,layoutBusy=false,layoutMessage='Готовим планировку…';
 let layoutSourceTexts:WarehouseTexts|undefined,layoutAccess:WarehouseLayoutAccessResult|null=null;
 let currentInventory:TwinInventory|undefined;
@@ -778,7 +781,7 @@ host.addEventListener('pointerleave',hideHint);host.addEventListener('pointerdow
 async function readLocal(path:string,signal:AbortSignal){const r=await fetch(import.meta.env.BASE_URL+path.replace(/^\//,''),{signal,cache:'no-store'});if(!r.ok)throw Error(r.status===404?'В локальном пакете не хватает данных склада V3.':'Данные склада временно недоступны. Повторите загрузку.');return r.text();}
 const pose=(b:BoundCargo):Pose=>({position:[...b.position],yaw:b.yaw_rad,dims:[...b.cargo.dimensions_xyz_m]});
 function clearSelectionState(){selectedId=null;selectedKind='HU';statusKey='';for(const button of $$<HTMLButtonElement>('.tw-moves button'))button.setAttribute('aria-pressed','false');show(sheets.find(s=>s.dataset.sheet==='sel')!,false);$('#tw-selection').replaceChildren();}
-function disposeAll(){motionReady=false;syncPlay();silenceAudio();nav?.dispose();nav=undefined;mini=undefined;miniKey='';cancelAnimationFrame(raf);raf=0;cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;clearTimeout(switchTimer);switchTimer=0;host.classList.remove('is-switching');twin?.dispose();twin=undefined;scene?.dispose();scene=undefined;bundle=undefined;currentInventory=undefined;slottingBindingsB=[];moves=[];slottingMoves=[];layoutCandidate=null;layoutSourceTexts=undefined;layoutAccess=null;layoutEnabled=false;layoutBusy=false;nowKey='';clearSelectionState();endPresent();}
+function disposeAll(){film?.dispose();film=undefined;motionReady=false;syncPlay();silenceAudio();nav?.dispose();nav=undefined;mini=undefined;miniKey='';cancelAnimationFrame(raf);raf=0;cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;clearTimeout(switchTimer);switchTimer=0;host.classList.remove('is-switching');twin?.dispose();twin=undefined;scene?.dispose();scene=undefined;bundle=undefined;currentInventory=undefined;slottingBindingsB=[];moves=[];slottingMoves=[];layoutCandidate=null;layoutSourceTexts=undefined;layoutAccess=null;layoutEnabled=false;layoutBusy=false;nowKey='';clearSelectionState();endPresent();}
 async function load(){
  const token=++serial;controller?.abort();controller=new AbortController();const owned=controller;disposeAll();
  if(!webglAvailable()){showNoGl();return;}
@@ -788,7 +791,7 @@ async function load(){
   const keys=Object.keys(WAREHOUSE_BASE_FILES) as (keyof WarehouseTexts)[],values=await Promise.all(keys.map(k=>readLocal(WAREHOUSE_BASE_FILES[k],owned.signal)));
   const sourceTexts=Object.fromEntries(keys.map((k,i)=>[k,values[i]])) as WarehouseTexts;
   const data=await adaptWarehouseV3(sourceTexts);if(token!==serial)return;
-  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
+  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(filmBoot.active&&filmBoot.initialBeat<2)tw.setFilmFullBleed(true);if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
   // The A/B labels stand by their warehouse: a click takes you to that one, to look at it on its own.
   tw.onLabel(v=>{const o=tw.offsetOf(v);fly([OVERVIEW.target[0],OVERVIEW.target[1],OVERVIEW.target[2]+o[2]],mode==='side'?150:OVERVIEW.span);});
   let world:Scene|undefined;
@@ -829,12 +832,16 @@ async function load(){
    const motion=createTwinShiftScene(world,data,policy,layoutEnabled?layoutCandidate:null,layoutEnabled?layoutAccess:null,{runMode:isDualRun});
    if(token!==serial||twin!==tw||scene!==sc){motion.dispose();return;}
    tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});motionReady=true;syncAutomation();seek(t);void loadRun(tw,data);controlTower?.refresh(true);setPlaying(playing);
-  // Start page link «Режим защиты» opens straight into the walk-through.
-  if(new URL(location.href).searchParams.get('present')==='1')goStep(0);
-  // Start page links open a scenario card straight away.
-  {const id=new URL(location.href).searchParams.get('scenario');if(SCENARIOS.some(c=>c.id===id)){setSheet('source');openScenario(id);}}
-  // Other pages link here with ?select=<worker or cargo ID> (and copy=B): open with it selected and framed.
-  {const q=new URL(location.href).searchParams,id=q.get('select'),kind=!id?null:data.registry.workers.some(w=>w.actor_id===id)?'actor':data.fixture.inputs.initial_stock.some(h=>h.handling_unit_id===id)?'HU':null;if(id&&kind)select(id,kind,q.get('copy')==='B'?'B':'A');}
+  if(filmBoot.active){
+   film=createFilmController({app,host,scene:sc,twin:tw,controlTower,setSheet,setPop,setSearch,setPlan,select,endPresent,seek,setSpeed,setPlaying,isPlaying:()=>playing,fly,stopCamera:()=>{nav?.stop();cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;},overview,layoutPanels,isReducedMotion:()=>reduced.matches,isReady:()=>phase==='ready'&&motionReady},filmBoot);
+  }else{
+   // Start page link «Режим защиты» opens straight into the walk-through.
+   if(new URL(location.href).searchParams.get('present')==='1')goStep(0);
+   // Start page links open a scenario card straight away.
+   {const id=new URL(location.href).searchParams.get('scenario');if(SCENARIOS.some(c=>c.id===id)){setSheet('source');openScenario(id);}}
+   // Other pages link here with ?select=<worker or cargo ID> (and copy=B): open with it selected and framed.
+   {const q=new URL(location.href).searchParams,id=q.get('select'),kind=!id?null:data.registry.workers.some(w=>w.actor_id===id)?'actor':data.fixture.inputs.initial_stock.some(h=>h.handling_unit_id===id)?'HU':null;if(id&&kind)select(id,kind,q.get('copy')==='B'?'B':'A');}
+  }
   updateLayoutControls();
  }catch(error){
   if(token!==serial)return;const aborted=owned.signal.aborted;owned.abort();disposeAll();
@@ -859,7 +866,7 @@ reduced.addEventListener('change',reconcileReducedMotion);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){silenceAudio();setPlaying(false);finishCameraMotion();}else syncSound();});
 window.addEventListener('pagehide',()=>{serial++;controller?.abort();silenceAudio(true);setPlaying(false);disposeAll();setPhase('disposed','Просмотр остановлен.');});
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
-Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,film:film?.snapshot()??null,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
 function focusControlZone(zoneId:string,v:Variant){
  if(!twin||phase!=='ready')return;
  const f=twin.zoneFocus(zoneId,v);if(f){fly(f.target,f.span);return;}
