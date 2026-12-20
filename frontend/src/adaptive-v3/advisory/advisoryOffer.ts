@@ -4,6 +4,7 @@
  * operator confirmations/rejections live exclusively in localStorage and local JSON exports.
  */
 import { TICKS_PER_S } from '../twin/coordinatorRun';
+import { apiFetch } from '../auth/session';
 
 export { TICKS_PER_S };
 
@@ -339,7 +340,7 @@ export function validateOfferPlanDecision(raw: unknown, result: OfferPlanResult)
  */
 export async function loadOfferPlan(
   planningId: string,
-  fetcher: Fetcher = fetch,
+  fetcher: Fetcher = apiFetch,
   base = '/api/v3/offer-plans',
 ): Promise<LoadedOfferPlan> {
   if (!isValidPlanId(planningId)) {

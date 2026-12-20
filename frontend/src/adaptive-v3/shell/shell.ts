@@ -6,6 +6,7 @@
  */
 import './shell.css';
 import {mountSourceBadge} from './sourceBadge';
+import {currentRelativePath,currentSession,loginUrlFor,logout,probeServerAuth} from '../auth/session';
 
 export const SECTIONS=[
  {href:'home-v3.html',label:'Старт',hint:'Идея и выбор демонстрации'},
@@ -38,6 +39,7 @@ function mount(){
  bar.innerHTML=`<a class="qs-brand glass" href="home-v3.html" aria-label="QoimaTwin — на старт"><span class="qs-logo">${LOGO}</span><span>QoimaTwin</span></a>
   <nav class="qs-tabs" aria-label="Разделы">${tabs}</nav>
   <div class="qs-right">${extras.map(a=>`<a class="qs-extra" href="${esc(a.getAttribute('href')!)}">${esc(a.textContent!.trim())}</a>`).join('')}
+   <div class="qs-auth" data-auth-state="idle" hidden></div>
    <button class="qs-more glass" type="button" aria-expanded="false" aria-controls="qs-menu" aria-label="Разделы">${MENU}</button></div>
   <nav id="qs-menu" class="qs-menu glass" aria-label="Разделы" data-open="false" inert>${SECTIONS.map(s=>`<a href="${s.href}"${s.href===page?' aria-current="page"':''}><b>${s.label}</b><span>${s.hint}</span></a>`).join('')}${extras.length?`<div class="qs-menu-context">${extras.map(a=>`<a href="${esc(a.getAttribute('href')!)}"><b>${esc(a.textContent!.trim())}</b></a>`).join('')}</div>`:''}</nav>`;
  if(old)old.replaceWith(bar);else document.body.prepend(bar);
@@ -56,6 +58,31 @@ function mount(){
  if(typeof ResizeObserver!=='undefined')new ResizeObserver(revealActive).observe(nav);
  document.fonts?.ready.then(revealActive);
  const more=bar.querySelector<HTMLButtonElement>('.qs-more')!,menu=bar.querySelector<HTMLElement>('#qs-menu')!;
+ const authEl=bar.querySelector<HTMLElement>('.qs-auth')!;
+ const session=currentSession();
+ if(session){
+  const label=`${session.username} · ${session.role}`;
+  authEl.dataset.authState='signed-in';
+  authEl.innerHTML=`<span class="qs-auth-user" title="${esc(label)}">${esc(label)}</span><button class="qs-auth-out" type="button">Выйти</button>`;
+  authEl.querySelector<HTMLButtonElement>('.qs-auth-out')!.addEventListener('click',()=>{void logout();});
+  authEl.hidden=false;
+  revealActive();
+ }else{
+  void probeServerAuth().then(state=>{
+   if(currentSession())return;
+   if(state==='disabled'){
+    authEl.dataset.authState='disabled';
+    authEl.innerHTML='<span class="qs-auth-badge">Вход отключён</span>';
+    authEl.hidden=false;
+    revealActive();
+   }else if(state==='signed-out'&&page!=='login-v3.html'){
+    authEl.dataset.authState='signed-out';
+    authEl.innerHTML=`<a class="qs-auth-in" href="${esc(loginUrlFor(currentRelativePath()))}">Войти</a>`;
+    authEl.hidden=false;
+    revealActive();
+   }
+  }).catch(()=>{});
+ }
  const setOpen=(open:boolean,restoreFocus=false)=>{if(!open&&restoreFocus&&menu.contains(document.activeElement))more.focus();menu.dataset.open=String(open);menu.toggleAttribute('inert',!open);more.setAttribute('aria-expanded',String(open));};
  more.addEventListener('click',()=>setOpen(menu.dataset.open!=='true'));
  document.addEventListener('pointerdown',e=>{if(!(e.target as HTMLElement).closest('.qs-more,#qs-menu'))setOpen(false);});

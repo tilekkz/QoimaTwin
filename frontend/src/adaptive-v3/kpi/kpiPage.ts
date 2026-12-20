@@ -6,6 +6,7 @@
  */
 import './kpi.css';
 import { loadCoordinatorRun, TICKS_PER_S, type CoordinatorRunData } from '../twin/coordinatorRun';
+import { apiFetch } from '../auth/session';
 import { setDataSource } from '../shell/sourceBadge';
 import {
   computeRunKpis,
@@ -164,7 +165,7 @@ async function fetchRunPayload(trimmed: string): Promise<LoadedRun> {
   let status: CoordinatorStatus | null = null;
   let manifest: CoordinatorManifest | null = null;
   const run = await loadCoordinatorRun(trimmed, async (url) => {
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     if (res.ok && (url === statusUrl || url === manifestUrl)) {
       try {
         const body = await res.clone().json();

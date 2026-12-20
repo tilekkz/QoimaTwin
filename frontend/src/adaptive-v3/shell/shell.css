@@ -73,3 +73,15 @@ body.qs{background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font
  .qs-extra{color:#0b6b63}
  .qs-menu span{color:#52645f}
 }
+
+/* Compact auth status & action inside .qs-right */
+.qs-auth{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:0 1 auto}
+.qs-auth[hidden]{display:none}
+.qs-auth-user{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 12.5px/1 var(--ui);color:var(--ink);padding:0 2px}
+.qs-auth-badge{display:inline-flex;align-items:center;height:32px;padding:0 10px;border-radius:999px;font:600 12px/1 var(--ui);white-space:nowrap;color:var(--muted);background:var(--faint);border:1px solid var(--hair)}
+.qs-auth-in,.qs-auth-out{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;height:32px;padding:0 11px;border-radius:999px;font:600 12.5px/1 var(--ui);white-space:nowrap;text-decoration:none;cursor:pointer;transition:background-color .2s,color .2s}
+.qs-auth-in{color:#0b6b63;background:var(--accent-soft);border:1px solid transparent}
+.qs-auth-in:hover{background:rgba(14,128,118,.2)}
+.qs-auth-out{color:var(--ink);background:rgba(255,255,255,.78);border:1px solid var(--hair)}
+.qs-auth-out:hover{background:#fff}
+@media (max-width:520px){.qs-auth-user{display:none}}

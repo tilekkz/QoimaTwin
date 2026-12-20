@@ -1,0 +1,132 @@
+/* Login page styles built on the shared V3 shell design tokens (shell.css). */
+body {
+  margin: 0;
+}
+
+.lg {
+  box-sizing: border-box;
+  min-height: calc(100vh - 70px);
+  display: grid;
+  place-items: center;
+  padding: 24px 16px 48px;
+}
+
+.lg-card {
+  box-sizing: border-box;
+  width: min(420px, 100%);
+  padding: 30px 28px 28px;
+  border-radius: 24px;
+  display: grid;
+  gap: 16px;
+}
+
+.lg-kicker {
+  margin: 0;
+  font: 600 12px/1 var(--ui, system-ui);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--accent, #0E8076);
+}
+
+.lg-card h1 {
+  margin: -6px 0 0;
+  font: 700 26px/1.15 var(--display, system-ui);
+  letter-spacing: -.025em;
+  color: var(--ink, #1C2A28);
+}
+
+.lg-lead {
+  margin: -4px 0 4px;
+  font: 400 14px/1.5 var(--ui, system-ui);
+  color: var(--muted, #63726E);
+}
+
+.lg-form {
+  display: grid;
+  gap: 14px;
+}
+
+.lg-field {
+  display: grid;
+  gap: 6px;
+}
+
+.lg-field label {
+  font: 600 13px/1.2 var(--ui, system-ui);
+  color: var(--ink, #1C2A28);
+}
+
+.lg-field input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--hair, rgba(28, 42, 40, .14));
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink, #1C2A28);
+  font: 400 15px/1.2 var(--ui, system-ui);
+}
+
+.lg-field input:focus {
+  border-color: var(--accent, #0E8076);
+}
+
+.lg-msg {
+  margin: 0;
+  padding: 11px 13px;
+  border-radius: 12px;
+  font: 500 13.5px/1.45 var(--ui, system-ui);
+  overflow-wrap: anywhere;
+}
+
+.lg-msg[hidden] {
+  display: none;
+}
+
+.lg-msg[data-kind="error"] {
+  background: rgba(229, 72, 77, .11);
+  border: 1px solid rgba(229, 72, 77, .28);
+  color: #9E2A2E;
+}
+
+.lg-msg[data-kind="info"] {
+  background: var(--accent-soft, rgba(14, 128, 118, .12));
+  border: 1px solid rgba(14, 128, 118, .28);
+  color: var(--ink, #1C2A28);
+}
+
+.lg-next-link {
+  display: inline-block;
+  margin-top: 6px;
+  font-weight: 600;
+  color: var(--accent, #0E8076);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.qs main button.lg-submit,
+.lg-submit {
+  height: 46px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 13px;
+  background: linear-gradient(140deg, var(--accent-2, #3FB3A3), var(--accent, #0E8076));
+  color: #fff;
+  font: 600 15px/1 var(--ui, system-ui);
+  cursor: pointer;
+  box-shadow: 0 6px 18px -6px rgba(14, 128, 118, .55);
+  transition: opacity .2s, scale .25s var(--spring, ease), box-shadow .2s;
+}
+
+.qs main button.lg-submit:hover:not(:disabled),
+.lg-submit:hover:not(:disabled) {
+  background: linear-gradient(140deg, #35a898, #0b6f66);
+  box-shadow: 0 8px 22px -6px rgba(14, 128, 118, .62);
+}
+
+.qs main button.lg-submit:disabled,
+.lg-submit:disabled {
+  opacity: .55;
+  cursor: wait;
+}

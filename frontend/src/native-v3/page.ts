@@ -5,6 +5,7 @@ import { createWarehouseScene } from '../adaptive-v3/warehouseScene';
 import { decodeArmStream, integer, need, verifyArmPair, type ArmData, type ArmName } from './stream';
 import { compilePlayback, createPlaybackClock, type PlaybackFrame } from './playback';
 import { createNativeLayer, nativeGeometry } from './scene';
+import { apiFetch } from '../adaptive-v3/auth/session';
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const status = element<HTMLElement>('native-status'), host = element<HTMLElement>('native-viewport');
 const pairInput = element<HTMLInputElement>('native-pair'), armInput = element<HTMLSelectElement>('native-arm');
@@ -86,7 +87,7 @@ async function readArm(arm: ArmName, pair: string, signal: AbortSignal, mode: st
         body = file.stream();
     }
     else {
-        const response = await fetch('/api/v3/relocation-pairs/' + pair + '/arms/' + arm + '/bundle', { signal, cache: 'no-store' });
+        const response = await apiFetch('/api/v3/relocation-pairs/' + pair + '/arms/' + arm + '/bundle', { signal, cache: 'no-store' });
         need(response.ok && response.body && response.headers.get('content-type')?.includes('application/x-ndjson'), 'API ' + arm + ' вернул ' + response.status);
         body = response.body;
     }

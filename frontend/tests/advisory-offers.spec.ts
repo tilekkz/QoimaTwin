@@ -363,7 +363,10 @@ test('3. browser e2e: offline boot, persistent banner, badge, and invalid ?plan=
   const apiRequests: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('request', (req) => {
-    if (req.url().includes('/api/')) apiRequests.push(`${req.method()} ${req.url()}`);
+    const url = new URL(req.url());
+    if (url.pathname.startsWith('/api/') && !(req.method() === 'GET' && url.pathname === '/api/v3/auth/me')) {
+      apiRequests.push(`${req.method()} ${req.url()}`);
+    }
   });
 
   await page.goto(`${baseURL}/advisory-v3.html?plan=../bad`, { waitUntil: 'load' });

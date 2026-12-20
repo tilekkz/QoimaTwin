@@ -3,6 +3,7 @@ import type {WorkerRole} from '../workerRoles';
 import {shiftPath,sampleShiftPath,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
 import type {ShiftCargoFrame,ShiftWorkerFrame} from './twinShift';
 import type {CoordinatorManifest,CoordinatorStatus} from '../kpi/runKpis';
+import {apiFetch} from '../auth/session';
 
 /** «Расчёт» mode: replays a stored backend V3 coordinator run. Every position and
  * counter comes from the run's own event journal (operation start/end ticks, route
@@ -28,7 +29,7 @@ export function coordinatorGeometry(layout:WarehouseLayout,workers:readonly {act
 type Fetcher=(url:string)=>Promise<Response>;
 async function json(f:Fetcher,url:string){const r=await f(url);if(!r.ok)throw Error(`RUN_HTTP_${r.status}:${url}`);return r.json();}
 /** Manifest, every 60 s event chunk (raw verified files) and the first checkpoint. */
-export async function loadCoordinatorRun(runId:string,f:Fetcher=fetch,base='/api/v3/coordinator-runs'):Promise<CoordinatorRunData>{
+export async function loadCoordinatorRun(runId:string,f:Fetcher=apiFetch,base='/api/v3/coordinator-runs'):Promise<CoordinatorRunData>{
  if(!/^[A-Za-z0-9_-]{1,128}$/.test(runId))throw RangeError('RUN_ID_INVALID');
  const root=`${base}/${runId}`,manifest=await json(f,root+'/manifest'),transport=manifest.transport as {event_chunks:{sha256:string}[];snapshot_chunks:{tick:number}[]};
  const status=await json(f,root).catch(()=>null),first=transport.snapshot_chunks[0];if(!first)throw Error('RUN_NO_CHECKPOINT');
@@ -39,7 +40,7 @@ export async function loadCoordinatorRun(runId:string,f:Fetcher=fetch,base='/api
 }
 export type LoadedCoordinatorRun={run:CoordinatorRunData;status:CoordinatorStatus|null;manifest:CoordinatorManifest|null};
 /** Loads a run plus its status and manifest with zero extra HTTP requests. */
-export async function loadCoordinatorRunWithMeta(runId:string,f:Fetcher=fetch,base='/api/v3/coordinator-runs'):Promise<LoadedCoordinatorRun>{
+export async function loadCoordinatorRunWithMeta(runId:string,f:Fetcher=apiFetch,base='/api/v3/coordinator-runs'):Promise<LoadedCoordinatorRun>{
  const root=`${base}/${runId}`,manifestUrl=`${root}/manifest`;
  let status:CoordinatorStatus|null=null,manifest:CoordinatorManifest|null=null;
  const run=await loadCoordinatorRun(runId,async url=>{

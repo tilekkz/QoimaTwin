@@ -8,6 +8,7 @@ import {createBuilderScene,ROLE_COLOR,type Compiled,type CompiledSlot,type PickK
 import {readXlsx,writeXlsx} from './xlsx';
 import {specToSheets,sheetsToSpec,locateSpecMessage,SheetImportError} from './specSheets';
 import {parseDxf,dxfToSpec,guessRole,layerStats,unitsFor,ZONE_KINDS,type ParsedDxf,type Role,type DxfOptions} from './dxf';
+import {apiFetch} from '../auth/session';
 
 type Item=Record<string,unknown>;
 type Meta={warehouse_id:string;name:string;head:number;parent:{warehouse_id:string;version:number}|null};
@@ -30,7 +31,7 @@ async function api<T>(path:string,init:RequestInit={}):Promise<T>{
  const headers:Record<string,string>={'content-type':'application/json'};
  if(meta&&init.method&&init.method!=='GET'&&path.startsWith('/'+meta.warehouse_id))headers['if-match']=String(meta.head);
  let r:Response;
- try{r=await fetch(API+path,{...init,headers});}catch{throw Error('API недоступен. Запустите бэкенд и повторите.');}
+ try{r=await apiFetch(API+path,{...init,headers});}catch{throw Error('API недоступен. Запустите бэкенд и повторите.');}
  const body=await r.json().catch(()=>null);
  if(!r.ok){const raw=body?.error?.message??body?.detail??r.statusText,text=(typeof raw==='string'?raw:JSON.stringify(raw)).replace(/^\d{3}: /,'');throw Error(r.status===409?`Конфликт: ${text}`:text);}
  return body as T;

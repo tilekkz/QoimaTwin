@@ -5,6 +5,7 @@
  */
 import './advisory.css';
 import { setDataSource } from '../shell/sourceBadge';
+import { currentSession } from '../auth/session';
 import {
   buildAdvisoryExportPayload,
   canConfirmEvaluation,
@@ -32,6 +33,10 @@ import {
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: unknown) =>
   String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
+const VIEWER_ROLE = 'наблюдатель';
+const VIEWER_READONLY_REASON = 'Роль наблюдателя — только просмотр';
+const isViewerRole = (): boolean => currentSession()?.role === VIEWER_ROLE;
 
 const planInput = $<HTMLInputElement>('adv-plan-id');
 const statusEl = $('adv-status');
@@ -172,6 +177,7 @@ function renderEvaluationCard(loaded: LoadedOfferPlan, ev: PlacementEvaluation, 
   const cost = ev.cost;
   const nullReason = evaluationNullReason(ev);
   const confirmable = canConfirmEvaluation(loaded, ev);
+  const viewerReadOnly = isViewerRole();
   const isSelected = isSelectedEvaluation(loaded, ev);
   const disabledReason = confirmDisabledReason(loaded, ev);
   const latest = latestDecisionForItem(decisions, loaded.result.planning_id, loaded.result.plan_id, index);
@@ -192,8 +198,12 @@ function renderEvaluationCard(loaded: LoadedOfferPlan, ev: PlacementEvaluation, 
       }${latest.reason ? `: ${esc(latest.reason)}` : ''}</span>`
     : '<span class="adv-pill" data-local-decision="none">Решение не зафиксировано</span>';
 
-  const confirmNote =
-    disabledReason ?? 'Локальная фиксация в этом браузере; команды на склад не отправляются.';
+  const confirmNote = viewerReadOnly
+    ? disabledReason
+      ? `${VIEWER_READONLY_REASON}. ${disabledReason}`
+      : VIEWER_READONLY_REASON
+    : (disabledReason ?? 'Локальная фиксация в этом браузере; команды на склад не отправляются.');
+  const canConfirm = confirmable && !viewerReadOnly;
 
   const legsDetails = cost
     ? `<details class="adv-detail">
@@ -276,7 +286,7 @@ function renderEvaluationCard(loaded: LoadedOfferPlan, ev: PlacementEvaluation, 
           class="adv-btn-confirm"
           data-action="confirmed"
           data-index="${index}"
-          ${confirmable ? '' : 'disabled'}
+          ${canConfirm ? '' : 'disabled'}
           title="${esc(confirmNote)}"
         >Подтвердить</button>
         <button
@@ -284,9 +294,10 @@ function renderEvaluationCard(loaded: LoadedOfferPlan, ev: PlacementEvaluation, 
           class="adv-btn-reject"
           data-action="rejected"
           data-index="${index}"
+          ${viewerReadOnly ? `disabled title="${esc(VIEWER_READONLY_REASON)}"` : ''}
         >Отклонить</button>
       </div>
-      <p class="adv-action-hint"${disabledReason ? ' data-confirm-disabled-reason="true"' : ''}>${esc(confirmNote)}</p>
+      <p class="adv-action-hint"${disabledReason || viewerReadOnly ? ' data-confirm-disabled-reason="true"' : ''}${viewerReadOnly ? ' data-viewer-readonly="true"' : ''}>${esc(confirmNote)}</p>
     </div>
   </article>`;
 }
@@ -391,7 +402,7 @@ function renderDecisionLog(): void {
 }
 
 function recordLocalDecision(index: number, action: AdvisoryDecisionAction): void {
-  if (!loadedPlan) return;
+  if (!loadedPlan || isViewerRole()) return;
   const ev = loadedPlan.decision.evaluations[index];
   if (!ev) return;
   if (action === 'confirmed' && !canConfirmEvaluation(loadedPlan, ev)) return;
