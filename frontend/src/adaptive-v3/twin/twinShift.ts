@@ -5,6 +5,7 @@ import type {RoutePolicy} from '../warehouseRouting';
 import type {WorkerRole} from '../workerRoles';
 import type {Variant,WorkerSpot} from './twinScenario';
 import {createShiftAisles,createShiftPickRoutes,easeTrip,sampleShiftPath,shiftPath,WALK_CYCLE_M,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
+import {truckPose,type YardPort} from './twinYard';
 import {SHIFT_DURATION_S,SHIFT_PROBLEMS,shiftProblemActive} from './twinShiftProblems';
 
 export const SHIFT_SEED=0x514f494d;
@@ -140,11 +141,8 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
   for(let i=bi;i<f.belt.length;i++)f.belt[i].visible=false;
   let pallets=0;for(let i=0;i<staging.length;i++){const s=staging[i],p=f.staging[i];let incident=false;if(v==='A')for(const pr of SHIFT_PROBLEMS)if(pr.zone===s.zone&&t>=pr.start&&(t<pr.end||t===SHIFT_DURATION_S&&pr.end===SHIFT_DURATION_S)){incident=true;break;}p.visible=incident||s.ordinal<2&&((Math.floor(t/18)+s.ordinal+i)%4<2);if(p.visible)pallets++;}
   let trucks=0;for(let i=0;i<ports.length;i++){
-   const port=ports[i],p=f.trucks[i],cycle=(t+i*37)%240,lateTruck=port.port_id==='IN_N_STANDARD'&&shiftProblemActive('late-truck',v,t),progress=cycle<25?1-cycle/25:cycle>205?(cycle-205)/35:0;
-   // Approach/leave along the exterior apron, rather than into the neighbouring
-   // copy in the shared A/B scene. Both poses derive from the fixed gate frame.
-   const tx=Math.abs(port.outward_normal[2])>0?1:0,tz=tx?0:port.outward_normal[0]>0?1:-1,heading=Math.atan2(-port.outward_normal[0],-port.outward_normal[2]),turn=Math.atan2(Math.sin(Math.atan2(tx,tz)-heading),Math.cos(Math.atan2(tx,tz)-heading));
-   p.x=port.world_pos[0]+port.outward_normal[0]*5.2+tx*progress*14;p.z=port.world_pos[2]+port.outward_normal[2]*5.2+tz*progress*14;p.yaw=heading+turn*Math.min(1,progress*3);p.waiting=lateTruck;p.moving=progress>0;p.visible=!lateTruck&&progress<.95;if(p.visible)trucks++;
+   const port=ports[i],p=f.trucks[i],cycle=(t+i*37)%240,lateTruck=port.port_id==='IN_N_STANDARD'&&shiftProblemActive('late-truck',v,t),q=truckPose(port as unknown as YardPort,v,cycle);
+   p.x=q.x;p.z=q.z;p.yaw=q.yaw;p.roll=q.roll;p.progress=q.shown;p.waiting=lateTruck;p.moving=q.moving;p.visible=!lateTruck&&q.visible;if(p.visible)trucks++;
   }
   f.activeProblems.length=0;if(v==='A')for(const p of SHIFT_PROBLEMS)if(t>=p.start&&(t<p.end||t===SHIFT_DURATION_S&&p.end===SHIFT_DURATION_S))f.activeProblems.push(p.id);
   const s=f.summary;s.trucks=trucks;s.movements_done=done;s.tasks_waiting=queued;s.workers_waiting=waiting;s.late_orders=late;s.belt_visible=bi;s.staging_cargo=pallets;s.incoming_orders=incoming;return f;

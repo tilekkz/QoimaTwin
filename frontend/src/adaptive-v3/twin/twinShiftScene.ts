@@ -11,6 +11,7 @@ import {createTwinShiftGenerator} from './twinShift';
 import type {CoordinatorTimeline} from './coordinatorRun';
 import {WALK_LEG_M,WALK_SWING_RAD,type ShiftPose} from './twinShiftRoutes';
 import {createForkliftGeometry,FORKLIFT} from './twinForklift';
+import {createTruckGeometry,createTwinYard,TRUCK_WHEELS,TRUCK_WHEEL_R,type YardPort} from './twinYard';
 import {shiftProblemActive} from './twinShiftProblems';
 import {createTwinRobotsAsync,runInIdle,type TwinRobots} from './twinRobots';
 import {buildDispatcherTimeline,dispatcherBlockA,dispatcherBlockC,evaluateForecasts,type DispatchEvaluation,type DispatcherTimeline} from './twinDispatcher';
@@ -19,7 +20,7 @@ import {createTwinRobotsScene} from './twinRobotsScene';
 type Part={mesh:THREE.InstancedMesh;tint:boolean;poses:THREE.Matrix4[];carry:THREE.Matrix4[];work:THREE.Matrix4[];idle:THREE.Matrix4[];seat:THREE.Matrix4};
 type Batch={mesh:THREE.InstancedMesh;count:number;native:boolean};
 const ONE=new THREE.Vector3(1,1,1),GAIT_FRAMES=24,LOOP_FRAMES=16;
-const CART_SIDES=[-.28,.28],CART_AXLES=[0,.66],TRUCK_SIDES=[-1.17,1.17],TRUCK_AXLES=[-2.9,-1.7,2.8];
+const CART_SIDES=[-.28,.28],CART_AXLES=[0,.66];
 /** Instanced native people, shared low-poly equipment and no extra lights/shadows.
  * All dynamic buffers live on layer 1, outside the warehouse's static depth cache. */
 export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,policy:RoutePolicy,plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null,options?:{runMode?:boolean}){
@@ -63,8 +64,8 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  const haloGeometry=own(new THREE.RingGeometry(.45,.64,16).rotateX(-Math.PI/2)),haloMat=own(new THREE.MeshBasicMaterial({color:'#ECAA38',transparent:true,opacity:.85,depthWrite:false})),halos=batch(haloGeometry,haloMat,peopleCount+vehicleCount);
  const extraMat=own(new THREE.MeshBasicMaterial({color:'#0B877D',transparent:true,opacity:.7,depthWrite:false})),extraRings=batch(own(new THREE.RingGeometry(.36,.41,12).rotateX(-Math.PI/2)),extraMat,peopleCount);
  const pulseGeo=own(new THREE.OctahedronGeometry(.2,0)),alerts=batch(pulseGeo,own(new THREE.MeshBasicMaterial({color:'#D64242'})),peopleCount);
- const truckWhite=material('#D5E3E1'),truckBody=batch(cube,truckWhite,portsCount(bundle)*4),truckWheels=batch(wheelGeometry,rubber,portsCount(bundle)*6),aprons=batch(cube,material('#BDCFC5'),portsCount(bundle));
- const gateFrames=bundle.layout.data.ports as {world_pos:XYZ;outward_normal:XYZ}[];
+ const truckGeometry=createTruckGeometry(),truckBody=batch(own(truckGeometry.body),forkliftPaint,portsCount(bundle)),truckWheels=batch(own(truckGeometry.wheel),forkliftPaint,portsCount(bundle)*6);
+ const yard=createTwinYard(bundle.layout.data.ports as unknown as YardPort[]);root.add(yard.root);
  function portsCount(b:WarehouseBundle){return(b.layout.data.ports as unknown[]).length;}
  function put(b:Batch,base:THREE.Matrix4,x:number,y:number,z:number,sx:number,sy:number,sz:number){
   temp.position.set(x,y,z);temp.rotation.set(0,0,0);temp.scale.set(sx,sy,sz);temp.updateMatrix();matrix.multiplyMatrices(base,temp.matrix);b.mesh.setMatrixAt(b.count++,matrix);
@@ -176,7 +177,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   for(const b of [cubeBatches.dark,cubeBatches.yellow,cubeBatches.wood,cubeBatches.carton,cubeBatches.teal,cubeBatches.rubber,wheels,truckBody,truckWheels,...Object.values(forklifts)]){
    b.mesh.castShadow=on;
   }
-  for(const part of parts)part.mesh.castShadow=on;
+  for(const part of parts)part.mesh.castShadow=on;yard.setShadows(on);
  }
  function setFilmContacts(on:boolean){filmContacts=on;if(!on)contactEntries.length=0;}
  function pushContact(x:number,z:number,sx:number,sz:number,yaw:number){contactEntries.push({x,z,sx,sz,yaw});}
@@ -215,8 +216,12 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   for(const c of f.carts)if((c as {visible?:boolean}).visible!==false){pose(c,base);cart(base,false);if(filmContacts)pushContact(c.x+Math.sin(c.yaw)*0.33,c.z+Math.cos(c.yaw)*0.33,0.92,1.08,c.yaw);}
   // The rejected oversize pallet is beside LONG, placed from the plan-derived fleet path.
   if(!isRun&&shiftProblemActive('slot-fit',v,frameT)){pose(generator.rejectedPallet,base);cargo(base,true,true);if(effects!=='off')put(alerts,base,0,1.7,0,2,2,2);}
-  for(const g of gateFrames){const alongX=Math.abs(g.outward_normal[2])>0,tx=alongX?1:0,tz=alongX?0:g.outward_normal[0]>0?1:-1;temp.position.set(g.world_pos[0]+g.outward_normal[0]*5.2+tx*7,-.025,g.world_pos[2]+g.outward_normal[2]*5.2+tz*7);temp.rotation.set(0,0,0);temp.scale.copy(ONE);temp.updateMatrix();base.copy(temp.matrix);put(aprons,base,0,0,0,alongX?22:10,.05,alongX?10:22);}
-  for(const p of f.trucks)if(p.visible){pose(p,base);put(truckBody,base,0,1.9,-.8,2.5,2.8,5.8);put(cubeBatches.teal,base,0,1.15,2.9,2.4,1.8,1.5);put(cubeBatches.dark,base,0,1.78,3.45,2.08,.62,.08);for(const x of TRUCK_SIDES)for(const z of TRUCK_AXLES)put(truckWheels,base,x,.5,z,.22,.5,.5);put(cubeBatches.dark,base,0,.6,-.5,2.3,.32,7);if(filmContacts)pushContact(p.x,p.z,3.2,7.4,p.yaw);}
+  yard.apply(v,frameT,f.trucks as {x:number;z:number;visible:boolean;moving:boolean}[]);
+  for(const p of f.trucks)if(p.visible){
+   pose(p,base);const k=p.progress??1;if(k<1)base.multiply(matrix.makeScale(k,k,k));
+   put(truckBody,base,0,0,0,1,1,1);for(const x of [-.98,.98])for(const z of TRUCK_WHEELS)spin(truckWheels,base,x,TRUCK_WHEEL_R,z,(p.roll??0)/TRUCK_WHEEL_R,0);
+   if(filmContacts)pushContact(p.x,p.z,3.2,8.4,p.yaw);
+  }
   for(const b of batches){if(b.native)continue;b.mesh.count=b.count;b.mesh.instanceMatrix.needsUpdate=true;}
   root.updateWorldMatrix(true,false);
   void filmShadows;
@@ -233,7 +238,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  // the B plan is known, so switching to C is instant and never freezes a frame.
  function buildRobots(){
   robotsBuild?.abort();const control=new AbortController(),source=generator;robotsBuild=control;
-  createTwinRobotsAsync(bundle,currentPlan,source,control.signal).then(next=>{
+  createTwinRobotsAsync(bundle,currentPlan,source,control.signal,()=>automation).then(next=>{
    if(disposed||control.signal.aborted||source!==generator)return;robotsBuild=undefined;robots=next;
    if(automation){mountRobots();apply(variant,at);}for(const f of robotsReady)f();
   },error=>{if(!control.signal.aborted)console.error('C schedule failed',error);});
@@ -254,7 +259,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  function snapshot(){return generator.snapshot(at);}
  function setRunMode(next:boolean){if(disposed)return;runMode=next;if(next){robotsBuild?.abort();dispatchBuild?.abort();automation=false;robotScene?.dispose();robotScene=undefined;}apply(variant,at);}
  function setRun(next:CoordinatorTimeline|undefined,v:Variant='A'){if(disposed)return;if(next)runs[v]=next;else delete runs[v];apply(variant,at);}
- function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
+ function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();yard.dispose();root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
  if(!runMode){buildRobots();buildDispatcher();}
  return {apply,actorPosition,actorPose,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,runTimeline:(v:Variant='A')=>runs[v]??null,vehiclePose,fleet,setFilmShadows,setFilmContacts,filmContacts:()=>contactEntries as readonly FilmContactEntry[],
   runSummary:(t:number,v:Variant='A')=>{const tl=runs[v];if(!tl)return null;return {run_id:tl.run_id,horizon_s:tl.horizon_s,beyond_horizon:t>tl.horizon_s,...tl.sample(Math.min(t,tl.horizon_s)).summary};},

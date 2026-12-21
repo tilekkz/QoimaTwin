@@ -13,16 +13,16 @@ export const FORKLIFT={
 const PAINT='#F2A21B',PAINT_DARK='#D98A0C',FRAME='#27343B',TYRE='#1D2326',STEEL='#8E9AA0',HUB='#E9EDEE',SEAT='#30383D',LIGHT='#FFF6DC',RED='#D8412F';
 type V3=[number,number,number];
 
-function painted(g:THREE.BufferGeometry,c:string){
+export function painted(g:THREE.BufferGeometry,c:string){
  const out=g.index?g.toNonIndexed():g;if(out!==g)g.dispose();
  out.deleteAttribute('uv');const n=out.attributes.position.count,col=new THREE.Color(c),a=new Float32Array(n*3);
  for(let i=0;i<n;i++)col.toArray(a,i*3);out.setAttribute('color',new THREE.BufferAttribute(a,3));return out;
 }
-function box(c:string,[x,y,z]:V3,[w,h,d]:V3,round=0,rx=0){
+export function box(c:string,[x,y,z]:V3,[w,h,d]:V3,round=0,rx=0){
  const g=round?new RoundedBoxGeometry(w,h,d,2,round):new THREE.BoxGeometry(w,h,d);
  return painted(g.rotateX(rx).translate(x,y,z),c);
 }
-function rod(c:string,a:V3,b:V3,r:number,sides=8){
+export function rod(c:string,a:V3,b:V3,r:number,sides=8){
  const from=new THREE.Vector3(...a),to=new THREE.Vector3(...b),dir=to.clone().sub(from),g=new THREE.CylinderGeometry(r,r,dir.length(),sides);
  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),dir.normalize()));
  return painted(g.translate((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2),c);
@@ -33,7 +33,7 @@ function arch(c:string,x:number,y:number,z:number,r:number,width:number){
  const g=new THREE.ExtrudeGeometry(s,{depth:width,bevelEnabled:false,curveSegments:12});
  return painted(g.rotateY(Math.PI/2).translate(x-width/2,y,z),c);
 }
-function merge(parts:THREE.BufferGeometry[]){const g=mergeGeometries(parts);for(const p of parts)p.dispose();if(!g)throw Error('FORKLIFT_GEOMETRY_MERGE');return g;}
+export function merge(parts:THREE.BufferGeometry[]){const g=mergeGeometries(parts);for(const p of parts)p.dispose();if(!g)throw Error('FORKLIFT_GEOMETRY_MERGE');return g;}
 
 function body(){
  const p:THREE.BufferGeometry[]=[],F=FORKLIFT.front,R=FORKLIFT.rear;

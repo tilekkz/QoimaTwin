@@ -748,11 +748,13 @@ export function createTwinRobots(bundle: WarehouseBundle, plan: WarehouseLayoutP
 export type TwinRobots=ReturnType<typeof createTwinRobots>;
 /** The same schedule computed in idle slices (~7 s of work on a laptop), so the
  * page keeps drawing while C is prepared in the background. */
-export function createTwinRobotsAsync(bundle: WarehouseBundle, plan: WarehouseLayoutPlan|null, shift: TwinShiftGenerator, signal?: AbortSignal):Promise<TwinRobots> {
-  return runInIdle(buildTwinRobots(bundle,plan,shift),signal);
+export function createTwinRobotsAsync(bundle: WarehouseBundle, plan: WarehouseLayoutPlan|null, shift: TwinShiftGenerator, signal?: AbortSignal, urgent?:()=>boolean):Promise<TwinRobots> {
+  return runInIdle(buildTwinRobots(bundle,plan,shift),signal,urgent);
 }
-/** Drives a generator in idle slices so long precomputation never blocks drawing. */
-export function runInIdle<T>(steps:Generator<unknown,T>, signal?: AbortSignal):Promise<T> {
+/** Drives a generator in idle slices so long precomputation never blocks drawing.
+ * A scene that fills every frame leaves no idle time, so while `urgent` (someone is waiting
+ * for the result) it takes fixed 16 ms slices instead of 4 ms every 120 ms. */
+export function runInIdle<T>(steps:Generator<unknown,T>, signal?: AbortSignal, urgent?:()=>boolean):Promise<T> {
   const idle=typeof requestIdleCallback==='function'
     // A forced (timed-out) callback reports no idle time; it still gets a short fixed slice so
     // the build finishes, but never long enough to drop a frame (P1-5 measured 250–860 ms stalls).
@@ -765,7 +767,7 @@ export function runInIdle<T>(steps:Generator<unknown,T>, signal?: AbortSignal):P
         // At least one unit per slice, then only while the time budget lasts; units must stay small.
         do{const step=steps.next();if(step.done)return resolve(step.value);}while(budget()>0);
       }catch(error){return reject(error);}
-      idle(slice);
+      if(urgent?.())setTimeout(()=>{const end=performance.now()+16;slice(()=>end-performance.now());},0);else idle(slice);
     };
     idle(slice);
   });
