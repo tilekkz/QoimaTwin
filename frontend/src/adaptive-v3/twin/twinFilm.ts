@@ -114,7 +114,6 @@ export type FilmContext={
   projectPoints?(points:XYZ[]):{x:number;y:number;visible:boolean}[];
   filmEffectsState():FilmLookEffectsState|null;
   filmFrameStats():{count:number;avg:number;p95:number}|null;
-  setHeroVehicle(id:string|null,v?:Variant):void;
   vehiclePose(id:string,v?:Variant):FilmVehiclePose|null;
   actorPose(id:string,v?:Variant):FilmActorPose|null;
   runTimeline(v?:Variant):CoordinatorTimeline|null;
@@ -1211,7 +1210,6 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   ctx.setSearch(false);
   ctx.setPlan(false);
   ctx.select(null);
-  ctx.twin.setHeroVehicle(heroVehicleId,'A');
 
   if(beat===0){
    lockedQuadrant=null;
@@ -1539,7 +1537,6 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    ctx.twin.setFilmMode(false);
    ctx.twin.setFilmFullBleed(false);
    ctx.twin.setFilmRing(null,0);
-   ctx.twin.setHeroVehicle(null);
   },
  };
 }

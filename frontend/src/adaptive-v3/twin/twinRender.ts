@@ -182,6 +182,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   pins[v]=[];
   bubbles[v]=Array.from({length:BUDGET_MAX},()=>{const b=document.createElement('button');b.type='button';b.className='tw-bubble';b.hidden=true;b.addEventListener('click',()=>{if(b.dataset.actor)onBubble(b.dataset.actor,v);});el.append(b);return b;});
  }
+ const ringPoint=new THREE.Vector3(),ringTag:Partial<Record<Variant,string>>={};
  const labelW:Partial<Record<Variant,number>>={},labelH:Partial<Record<Variant,number>>={};
  const runTags:Record<Variant,RunActorTag[]>={A:[],B:[]};
  const runTagEls:Record<Variant,HTMLElement[]>={A:[],B:[]};
@@ -377,6 +378,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   }
   const filled=selected&&inventory?.bounds(selected,v);if(filled)return filled;
   const m=moves.find(m=>m.id===selected);if(m)return v==='A'?m.a:m.b;
+  const veh=selectedActor&&motion?.fleet(v,t).find(f=>f.driver===selectedActor);if(veh)return {position:[veh.x+Math.sin(veh.yaw)*.35,0,veh.z+Math.cos(veh.yaw)*.35],yaw:veh.yaw,dims:[1.3,2.45,3.2]};
   if(selectedActor){const h=variantHead(selectedActor,v);if(h)return {position:[h.x,0,h.z],yaw:0,dims:[.9,h.y+.15,.9]};}
   return focus?.[v]??null;
  }
@@ -460,7 +462,14 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    }
   }
   const p=focusPose(v);rings[v].hidden=!p;
-  if(p){const q=project(new THREE.Vector3(p.position[0],p.position[1]+p.dims[1]/2,p.position[2]),vp);rings[v].hidden=!inside(q,sc);rings[v].style.transform=`translate(${q.x}px,${q.y}px) translate(-50%,-50%)`;}
+  if(p){
+   // The frame hugs the object: screen bounds of its turned box, never smaller than a touch target.
+   let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;const c=Math.cos(p.yaw),n=Math.sin(p.yaw);
+   for(const i of [-.5,.5])for(const j of [0,1])for(const k of [-.5,.5]){const x=i*p.dims[0],z=k*p.dims[2],q=project(ringPoint.set(p.position[0]+x*c+z*n,p.position[1]+j*p.dims[1],p.position[2]-x*n+z*c),vp);x0=Math.min(x0,q.x);x1=Math.max(x1,q.x);y0=Math.min(y0,q.y);y1=Math.max(y1,q.y);}
+   const el=rings[v],x=(x0+x1)/2,y=(y0+y1)/2;el.hidden=!inside({x,y},sc);
+   el.style.width=Math.max(44,x1-x0+14)+'px';el.style.height=Math.max(44,y1-y0+14)+'px';el.style.transform=`translate(${x}px,${y}px) translate(-50%,-50%)`;
+   const text=ringTag[v]??'';if(el.dataset.tag!==text)el.dataset.tag=text;
+  }
  }
  /** The window both warehouses live in: the whole screen minus a margin, and minus the right panels on desktop. */
  function region(W:number,H:number):Rect{if(filmFullBleed)return {x:0,y:0,w:W,h:H};const narrow=W<720,m=narrow?8:14,left=narrow?0:insetLeft;return {x:m+left,y:m,w:Math.max(240,W-2*m-left-(narrow?0:inset)),h:H-2*m};}
@@ -696,6 +705,9 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    runFrame:(v:Variant='A')=>motion?.runFrame(t,v)??null,
    setVariantLabel,setRunActorTags,
    setShiftPlan:(plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null)=>{motion?.setPlan(plan,access);version++;draw();},
+   fleet:(v:Variant='A')=>motion?.fleet(v,t)??[],
+   /** Caption on the selection frame, per copy; empty hides it. */
+   setSelectionTag(v:Variant,text:string){ringTag[v]=text;rings[v].dataset.tag=text;},
    shiftActor:(id:string)=>motion?.actorInfo(id)??null,
    shiftRoutes:()=>motion?.routeSummary()??null,
   layoutSnapshot:()=>layout?.snapshot()??null,
@@ -730,7 +742,6 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   projectPoints(points:XYZ[]):{x:number;y:number;visible:boolean}[]{const cur=ctx;if(!cur)return points.map(()=>({x:0,y:0,visible:false}));const [W,H]=canvasSize(cur.renderer.domElement),list=passes(W,H),vp=list[0]?.vp??{x:0,y:0,w:W,h:H};if(filmCam){filmCam.aspect=vp.w/Math.max(1,vp.h);filmCam.updateProjectionMatrix();filmCam.updateMatrixWorld();const fc=filmCam;return points.map(pt=>{const v=new THREE.Vector3(pt[0],pt[1],pt[2]).applyMatrix4(fc.matrixWorldInverse);const n=new THREE.Vector3(pt[0],pt[1],pt[2]).project(fc);return {x:vp.x+(n.x+1)/2*vp.w,y:vp.y+(1-n.y)/2*vp.h,visible:v.z<0&&n.z>=-1&&n.z<=1};});}const base=[cur.camera.left,cur.camera.right,cur.camera.top,cur.camera.bottom] as const;setCamera(cur.camera,(base[1]-base[0])*(list[0]?.zoom??1),vp);cur.camera.updateMatrixWorld();const out=points.map(pt=>{const n=new THREE.Vector3(pt[0],pt[1],pt[2]).project(cur.camera);return {x:vp.x+(n.x+1)/2*vp.w,y:vp.y+(1-n.y)/2*vp.h,visible:n.z>=-1&&n.z<=1};});[cur.camera.left,cur.camera.right,cur.camera.top,cur.camera.bottom]=base;cur.camera.updateProjectionMatrix();return out;},
   setFilmFullBleed(on:boolean){if(on===filmFullBleed)return;filmFullBleed=on;version++;draw();},
   setFilmRing(pos:XYZ|null,alpha=1){filmRingPos=pos;filmRingAlpha=pos?Math.max(0,Math.min(1,alpha)):0;draw();},
-  setHeroVehicle(id:string|null,v:Variant='A'){motion?.setHeroVehicle(id,v);version++;draw();},
   vehiclePose:(id:string,v:Variant='A')=>motion?.vehiclePose(v,t,id)??null,
   actorPose:(id:string,v:Variant='A')=>motion?.actorPose(v,t,id)??null,
   runTimeline:(v:Variant='A')=>motion?.runTimeline(v)??null,

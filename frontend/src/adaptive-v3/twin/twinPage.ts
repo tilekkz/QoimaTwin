@@ -579,7 +579,7 @@ function renderShift(){
    +(active?' · Реакция системы: '+active.action:resolved?' · Сбой устранён: '+resolved.action:'');
  }
 }
-function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t;seek(t+dt*speed,true);if(!isDualRun)cuesBetween(before,t);if(t>=clockDuration()){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
+function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t;seek(t+dt*speed,true);followStep(dt);if(!isDualRun)cuesBetween(before,t);if(t>=clockDuration()){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
 function setPlaying(next:boolean){if(filmBoot.capture){playing=next;if(!playing)silenceAudio();syncPlay();return;}playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=clockDuration())seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
 play.addEventListener('click',()=>setPlaying(!playing));
 function setSpeed(next:number){
@@ -738,7 +738,8 @@ const ARROW='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M14 7l
 function select(id:string|null,kind='HU',copy:Variant='A'){
  if(kind==='HU'&&id)copy=selectionCopy(id,copy);
  const off=twin?.offsetOf(copy)??[0,0,0],offB=twin?.offsetOf('B')??[0,0,0];
- selectedId=id;selectedKind=kind;statusKey='';const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);twin?.setSelectedRobot(kind==='robot'?id:null);
+ if(id!==selectedId)follow=false;selectedCopy=copy;
+ selectedId=id;selectedKind=kind;statusKey='';twin?.setSelectionTag('A','');twin?.setSelectionTag('B','');const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);twin?.setSelectedRobot(kind==='robot'?id:null);
  // Any other picked unit is marked where it stands in each copy (in B: its place in the new layout).
  {const a=kind==='HU'&&!moved&&id?inventoryCargo(id,'A'):undefined,b=kind==='HU'&&!moved&&id?inventoryCargo(id,'B'):undefined;
   twin?.setFocus(a||b?{...(a?{A:pose(a)}:{}),...(b?{B:pose(b)}:{})}:null);}
@@ -759,10 +760,42 @@ function select(id:string|null,kind='HU',copy:Variant='A'){
   const [x,y,z]=robot.position;fly([x+offB[0],y,z+offB[2]],14);
   box.innerHTML='<h3>'+esc(id)+'</h3><p class="tw-sub">'+ROBOT_KIND_LABEL[robot.kind]+'</p><div id="tw-rstatus"></div>';
  }
- else{const shift=twin?.shiftActor(id),registered=bundle.registry.workers.find(w=>w.actor_id===id),w=registered??(shift?{actor_id:shift.id,baseline_role:shift.role,assigned_vehicle_id:shift.vehicle}:null);if(!w)return;$('#sh-sel').textContent=shift?.extra?'Демо-бригада':'Работник';
-  const spot=twin?.workers(copy).find(s=>s.actor_id===id),head=twin?.actorPosition(id,copy);if(head)fly([head[0]+off[0],0,head[2]+off[2]],20);
+ else{const shift=twin?.shiftActor(id),registered=bundle.registry.workers.find(w=>w.actor_id===id),w=registered??(shift?{actor_id:shift.id,baseline_role:shift.role,assigned_vehicle_id:shift.vehicle}:null);if(!w)return;$('#sh-sel').textContent=shift?.vehicle?'Погрузчик':shift?.extra?'Демо-бригада':'Работник';
+  const spot=twin?.workers(copy).find(s=>s.actor_id===id),head=twin?.actorPosition(id,copy);if(head)fly([head[0]+off[0],0,head[2]+off[2]],shift?.vehicle?14:20,shift?.vehicle&&(scene?.frameState().dir[1]??1)>.6?[.62,.52,.59]:undefined);
   box.innerHTML=`<h3>${esc(shift?.extra?'Дополнительная бригада':w.actor_id)}</h3><p class="tw-sub">${esc(bundle.registry.roles.find(r=>r.role===w.baseline_role)?.label??w.baseline_role)}${spot?.zone_id?` · ${esc(zoneLabel(spot.zone_id))}`:''}</p><div id="tw-wstatus" class="tw-wstatus"></div>`+kv([['Смена',shift?.extra?'Демонстрация · дополнительный работник':'Демонстрация · штатный работник'],['Техника',w.assigned_vehicle_id??'—'],...(shift?[['Маршрут A → B',`${fmt(shift.A_m,1)} → ${fmt(shift.B_m,1)} м туда и обратно`],['Основа расстояния','Геометрия маршрутов; темп и ожидания постановочные']] as [string,string][]:[])])+`<p class="tw-note">Насыщенная смена · демонстрация. Задания, очереди и реакции не являются результатом расчётного движка.</p>${registered?`<a href="skills-v3.html?actor=${encodeURIComponent(id)}">Навыки и допуски →</a>`:''}`;}
+ if(kind==='actor'&&twin?.shiftActor(id)?.vehicle&&twin.fleet('A').length)vehicleCard(box,id);
  show(panel,true);layoutPanels();renderWorkerStatus();
+}
+
+/* ---------- forklift card: what the machine is doing now, and the same machine in both copies ---------- */
+let follow=false,selectedCopy:Variant='A';
+const VEHICLE_PHASE:Record<string,string>={ready:'Ждёт задания','to-slot':'Едет к ячейке',handling:'Работает у ячейки',waiting:'Ждёт у ячейки','to-handoff':'Едет к передаче',handoff:'На передаче','handoff-queue':'В очереди на передачу',blocked:'Проезд закрыт'};
+const VEHICLE_STEPS:[string,string[]][]=[['К ячейке',['to-slot']],['У ячейки',['handling','waiting']],['К передаче',['to-handoff']],['Передача',['handoff','handoff-queue']]];
+const phaseText=(p:string)=>VEHICLE_PHASE[p]??p;
+function vehicleCard(box:HTMLElement,driver:string){
+ const info=twin!.shiftActor(driver)!;
+ box.innerHTML=`<h3>${esc(info.vehicle!)}</h3><p class="tw-sub">Водитель ${esc(driver)} · ${esc(zoneLabel(info.zone))}</p><div id="tw-vstatus"></div><button type="button" class="tw-veh-follow" aria-pressed="${follow}">${follow?'Остановить слежение':'Следить камерой'}</button><div class="tw-veh-fleet" role="group" aria-label="Весь парк"></div><p class="tw-note">Демонстрационная смена: расписание постановочное, не результат расчётного движка. Маршрут A ${fmt(info.A_m,1)} м · B ${fmt(info.B_m,1)} м туда и обратно.</p>`;
+ const button=box.querySelector<HTMLButtonElement>('.tw-veh-follow')!;
+ button.addEventListener('click',()=>{follow=!follow;button.setAttribute('aria-pressed',String(follow));button.textContent=follow?'Остановить слежение':'Следить камерой';if(follow&&!playing)setPlaying(true);});
+ const list=box.querySelector('.tw-veh-fleet')!;
+ for(const f of twin!.fleet('A')){const b=document.createElement('button');b.type='button';b.dataset.driver=f.driver;b.setAttribute('aria-pressed',String(f.driver===driver));b.innerHTML=`<i></i>${esc(f.id.replace('DEMO-',''))}`;b.title=f.id;b.addEventListener('click',()=>select(f.driver,'actor',selectedCopy));list.append(b);}
+}
+function renderVehicle(driver:string){
+ const box=document.getElementById('tw-vstatus');if(!box||!twin)return false;
+ const fleets={A:twin.fleet('A'),B:twin.fleet('B')},copy:Variant=fleets[selectedCopy].length?selectedCopy:'A',of=(v:Variant)=>fleets[v].find(f=>f.driver===driver),me=of(copy);if(!me)return false;
+ for(const v of ['A','B'] as Variant[]){const f=of(v);twin.setSelectionTag(v,f?`${f.id} · ${phaseText(f.phase)}`:'');}
+ const cell=(f:(x:NonNullable<typeof me>)=>string)=>(['A','B'] as Variant[]).map(v=>{const x=of(v);return `<td>${x?f(x):'—'}</td>`;}).join('');
+ const html=`<p class="tw-veh-state" data-wait="${me.waiting}"><i></i>${copy} · ${phaseText(me.phase)}</p><div class="tw-veh-bar"><i style="width:${Math.round(me.phase==='ready'?0:me.progress*100)}%"></i></div><ol class="tw-veh-steps">${VEHICLE_STEPS.map(([label,keys])=>`<li data-on="${keys.includes(me.phase)}">${label}</li>`).join('')}</ol>`
+  +`<table class="tw-veh-table"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody><tr><th>Рейсов выполнено</th>${cell(x=>String(x.done))}</tr><tr><th>Заданий в очереди</th>${cell(x=>String(x.queued))}</tr><tr><th>Скорость, м/с</th>${cell(x=>fmt(x.speed,1))}</tr><tr><th>На вилах</th>${cell(x=>x.carry?'паллета':'пусто')}</tr></tbody></table>`;
+ if(html!==statusKey){statusKey=html;box.innerHTML=html;for(const b of $$<HTMLButtonElement>('.tw-veh-fleet button'))b.dataset.wait=String(!!fleets[copy].find(f=>f.driver===b.dataset.driver)?.waiting);}
+ return true;
+}
+/** Keeps the selected forklift in the middle of the view; the angle and zoom stay the user's. */
+function followStep(dt:number){
+ if(!follow||flyRaf||!scene||!twin||!selectedId)return;
+ const f=twin.fleet(selectedCopy).find(x=>x.driver===selectedId);if(!f){follow=false;return;}
+ const off=twin.offsetOf(selectedCopy),s=scene.frameState(),k=1-Math.exp(-dt*5);
+ scene.frameAt([s.target[0]+(f.x+off[0]-s.target[0])*k,s.target[1]*(1-k),s.target[2]+(f.z+off[2]-s.target[2])*k],s.span,s.dir);
 }
 let selectedKind='HU',statusKey='';
 function renderWorkerStatus(){
@@ -772,6 +805,7 @@ function renderWorkerStatus(){
   const text=ROBOT_PHASE_LABEL[robot.phase]+' · '+power,task=robot.task?.action??(robot.phase==='charging'?'Сессия зарядки':'Ожидает выпуска задания или свободного маршрута');
   const key=text+'|'+task;if(statusKey!==key){statusKey=key;box.textContent=text+' · '+task;}return;
  }
+ if(selectedKind==='actor'&&selectedId&&renderVehicle(selectedId))return;
  const box=document.getElementById('tw-wstatus');if(!box||!twin||selectedKind!=='actor'||!selectedId)return;const spots=twin.workers(),id=selectedId;
  const rows=(['A','B'] as Variant[]).map(v=>[v,reactionsAt(v,t,spots).find(r=>r.actor_id===id)?.bubble??'calm',workerStatus(v,t,spots,id)] as const),key=JSON.stringify(rows);
  if(key===statusKey)return;statusKey=key;
@@ -784,9 +818,9 @@ let nav:ReturnType<typeof createNavigation>|undefined;
 const hint=$('#tw-hint');let hintMap=new Map<string,SearchEntry>(),hintXY:[number,number]|null=null,hintTimer=0,hintLast=0,hintKey='';
 function hideHint(){clearTimeout(hintTimer);hintTimer=0;hintXY=null;hintKey='';hint.hidden=true;host.classList.remove('is-hot');}
 function probeHint(){
- hintTimer=0;hintLast=performance.now();if(!hintXY||!twin||phase!=='ready')return;const [x,y]=hintXY,hit=twin.pick(x,y),robot=hit?.kind==='robot'?twin.robot(hit.id):undefined,e=robot?{kind:'robot',title:robot.id,sub:ROBOT_KIND_LABEL[robot.kind]}:hit&&hit.kind!=='module'?hintMap.get(hit.id):undefined;
+ hintTimer=0;hintLast=performance.now();if(!hintXY||!twin||phase!=='ready')return;const [x,y]=hintXY,hit=twin.pick(x,y),robot=hit?.kind==='robot'?twin.robot(hit.id):undefined,e=robot?{kind:'robot',title:robot.id,sub:ROBOT_KIND_LABEL[robot.kind]}:hit&&hit.kind!=='module'?hintMap.get(hit.id):undefined,vehicle=hit?.kind==='actor'?twin.shiftActor(hit.id)?.vehicle:null;
  host.classList.toggle('is-hot',!!e);if(!e||!hit){hint.hidden=true;hintKey='';return;}
- const key=hit.variant+hit.id;if(key!==hintKey){hintKey=key;hint.innerHTML=`${mode==='side'?`<em>${hit.variant}</em>`:''}<b>${esc(e.title)}</b><span>${e.kind==='actor'?'Работник':e.kind==='robot'?'Робот':'Груз'} · ${esc(e.sub)}</span><small>клик — подробнее</small>`;}
+ const key=hit.variant+hit.id;if(key!==hintKey){hintKey=key;hint.innerHTML=`${mode==='side'?`<em>${hit.variant}</em>`:''}<b>${esc(vehicle??e.title)}</b><span>${vehicle?'Погрузчик':e.kind==='actor'?'Работник':e.kind==='robot'?'Робот':'Груз'} · ${esc(e.sub)}</span><small>клик — подробнее</small>`;}
  hint.hidden=false;const w=hint.offsetWidth,h=hint.offsetHeight,W=host.clientWidth,H=host.clientHeight;
  hint.style.translate=`${Math.min(x+16,W-w-8)}px ${y+20+h>H-90?y-h-14:y+20}px`;
 }

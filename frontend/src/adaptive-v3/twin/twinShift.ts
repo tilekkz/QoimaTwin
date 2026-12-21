@@ -4,7 +4,7 @@ import type {WarehouseLayoutAccessResult} from '../warehouseLayoutAccess';
 import type {RoutePolicy} from '../warehouseRouting';
 import type {WorkerRole} from '../workerRoles';
 import type {Variant,WorkerSpot} from './twinScenario';
-import {createShiftAisles,createShiftPickRoutes,sampleShiftPath,shiftPath,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
+import {createShiftAisles,createShiftPickRoutes,easeTrip,sampleShiftPath,shiftPath,WALK_CYCLE_M,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
 import {SHIFT_DURATION_S,SHIFT_PROBLEMS,shiftProblemActive} from './twinShiftProblems';
 
 export const SHIFT_SEED=0x514f494d;
@@ -20,6 +20,8 @@ type BeltEdge={edge_id:string;from_node_id:string;to_node_id:string;length_m:num
 type Conveyor={edges:BeltEdge[];nodes:{node_id:string;world_pos:XYZ}[];packing_stations:{pack_id:string;work_node_id:string;worker_service:XYZ;table_origin:XYZ}[];source_assumptions:{speed_m_s:number}};
 type BeltJob={id:string;release:number;path:ShiftPath;packAt:number;duration:number};
 const freshPose=():ShiftPose=>({x:0,y:0,z:0,yaw:0,moving:false,working:false,waiting:false,loaded:false,phase:'idle',step:0});
+const smooth01=(u:number)=>{u=Math.max(0,Math.min(1,u));return u*u*(3-2*u);};
+const TURN_S={worker:1.1,vehicle:3},RAMP_S={worker:.5,vehicle:1.4};
 const distance=(a:XYZ,b:XYZ)=>Math.hypot(a[0]-b[0],a[2]-b[2]);
 function seeded(seed:number){let n=seed>>>0;return()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return(n>>>0)/4294967296;};}
 
@@ -35,6 +37,7 @@ function beltRoute(source:Conveyor,from:string,to:string){
 /** Pure absolute-time schedules. Seed, orders, assignments and geometry are fixed at
  * construction. Playback never integrates positions, random values or counters. */
 export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePolicy,plan:WarehouseLayoutPlan|null,access:WarehouseLayoutAccessResult|null){
+ const steerA=freshPose(),steerB=freshPose();
  const random=seeded(SHIFT_SEED),conveyor=bundle.layout.data.conveyor as Conveyor,ports=bundle.layout.data.ports as Port[],sourceZones=bundle.layout.data.zones as Zone[];
  const zones=new Map(sourceZones.map(z=>[z.zone_id,z]));for(const z of plan?.zones??[])zones.set(z.zone_id,z);
  const pickRoutes=createShiftPickRoutes(bundle,policy,plan,access);
@@ -102,16 +105,33 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
     if(pausesPicker||pausesVehicle||pausesPacker||pausesReceiver){actorTime-=Math.max(0,Math.min(t,problem.end)-problem.start);if(t>=problem.start&&t<problem.end)incidentPhase=pausesVehicle?'blocked':pausesPacker?'needs-help':pausesReceiver?'late-truck':'wait-replenishment';}
    }
    let job=jobs[0];for(const j of jobs){if(j.start<=actorTime)job=j;if(j.release>=0&&j.release<=t){incoming++;if(j.start>actorTime)queued++;}if(j.end>=0&&j.end<=actorTime)done++;if(j.release>=0&&j.due<=t&&j.end>actorTime)late++;}
-   p.waiting=false;p.working=false;p.moving=false;p.loaded=false;p.phase='ready';p.step=t*(v==='A'?2.8:1.65)+i*.79;
-   let d=0,returning=false;
-   if(actorTime<job.start){p.phase='ready';}else if(actorTime<job.outEnd){d=(actorTime-job.start)/(job.outEnd-job.start)*a.paths[v].length;p.moving=true;p.phase='to-slot';}
-   else if(actorTime<job.serviceEnd){d=a.paths[v].length;p.waiting=v==='A';p.working=!p.waiting;p.loaded=true;p.phase=p.waiting?'waiting':'handling';}
-   else if(actorTime<job.backEnd){d=a.paths[v].length*(1-(actorTime-job.serviceEnd)/(job.backEnd-job.serviceEnd));returning=true;p.moving=true;p.loaded=true;p.phase='to-handoff';}
-   else if(actorTime<job.end){d=0;p.waiting=v==='A';p.working=!p.waiting;p.loaded=true;p.phase=p.waiting?'handoff-queue':'handoff';}
-   sampleShiftPath(a.paths[v],d,p,v==='B');if(returning)p.yaw+=Math.PI;
+   p.waiting=false;p.working=false;p.moving=false;p.loaded=false;p.phase='ready';p.step=t*1.1+i*.79;
+   const vehicle=a.vehicle!==null,kind=vehicle?'vehicle':'worker',ramp=RAMP_S[kind],turnS=TURN_S[kind],length=a.paths[v].length;
+   // turn: 0 = facing along the path, 1 = facing back. The about-turn is walked at the end of each stop.
+   let d=0,turn=0,travelled=0,accel=0,lift=0,speed=0;
+   const trip=(from:number,to:number)=>{const T=to-from,u=(actorTime-from)/T,k=Math.min(.5,ramp/T);accel=u<k?Math.sin(Math.PI*u/k):u>1-k?-Math.sin(Math.PI*(1-u)/k):0;speed=length/T/(1-k)*Math.min(1,u/k,(1-u)/k);return easeTrip(u,T,ramp);};
+   const reach=(from:number,to:number)=>{const u=(actorTime-from)/Math.max(1,to-turnS-from);return smooth01(u/.3)*(1-smooth01((u-.65)/.35));};
+   if(actorTime<job.start){p.phase='ready';}else if(actorTime<job.outEnd){d=travelled=trip(job.start,job.outEnd)*length;p.moving=true;p.phase='to-slot';}
+   else if(actorTime<job.serviceEnd){d=travelled=length;turn=smooth01(1-(job.serviceEnd-actorTime)/turnS);lift=reach(job.outEnd,job.serviceEnd);p.waiting=v==='A';p.working=!p.waiting;p.loaded=true;p.phase=p.waiting?'waiting':'handling';}
+   else if(actorTime<job.backEnd){const u=trip(job.serviceEnd,job.backEnd);d=length*(1-u);travelled=length*(1+u);turn=1;p.moving=true;p.loaded=true;p.phase='to-handoff';}
+   else if(actorTime<job.end){d=0;travelled=length*2;turn=1-smooth01(1-(job.end-actorTime)/turnS);p.waiting=v==='A';p.working=!p.waiting;p.loaded=true;p.phase=p.waiting?'handoff-queue':'handoff';}
+   sampleShiftPath(a.paths[v],d,p,true,vehicle?1.6:.6);
+   if(p.moving)p.step=travelled/WALK_CYCLE_M+i*.79;
+   if(vehicle){
+    // Rear wheels follow the curvature of the heading; the body leans on speed changes.
+    let curve=0;if(p.moving){sampleShiftPath(a.paths[v],d-.35,steerA,true,1.6);sampleShiftPath(a.paths[v],d+.35,steerB,true,1.6);const k=Math.atan2(Math.sin(steerB.yaw-steerA.yaw),Math.cos(steerB.yaw-steerA.yaw))/.7;curve=turn===1?-k:k;}
+    p.roll=travelled;p.steer=p.moving?Math.max(-.6,Math.min(.6,Math.atan(1.24*curve))):.6*Math.sin(Math.PI*turn);p.pitch=-.014*accel;p.lift=lift;p.speed=incidentPhase?0:speed;
+    p.progress=Math.max(0,Math.min(1,(actorTime-job.start)/(job.end-job.start)));p.done=0;p.queued=0;
+    for(const j of jobs){if(j.end>=0&&j.end<=actorTime)p.done++;if(j.release>=0&&j.release<=t&&j.start>actorTime)p.queued++;}
+   }
+   p.yaw+=Math.PI*turn;
    if(a.role==='packer'){p.yaw=Math.PI;p.moving=false;p.waiting=v==='A'&&shiftProblemActive('packing',v,t)&&(a.id==='K03'||a.id==='K05');p.working=!p.waiting;p.phase=p.waiting?'needs-help':'packing';}
    if(incidentPhase){p.waiting=true;p.moving=false;p.working=false;p.phase=incidentPhase;}
-   if(a.vehicle!==null){if(a.vehicle%2===0)p.loaded=actorTime>=job.start&&actorTime<job.serviceEnd;const fleetPose=f.vehicles[a.vehicle];Object.assign(fleetPose,p);fleetPose.id=fleet[a.vehicle].id;fleetPose.extra=fleet[a.vehicle].extra;}
+   if(a.vehicle!==null){if(a.vehicle%2===0)p.loaded=actorTime>=job.start&&actorTime<job.serviceEnd;
+    // On camera the pallet changes hands while the forks are up, not when they are already down.
+    const swap=job.outEnd+(job.serviceEnd-turnS-job.outEnd)*.45;p.carry=a.vehicle%2===0?actorTime>=job.start&&actorTime<swap:actorTime>=swap&&actorTime<job.end;
+    if(incidentPhase){p.pitch=0;p.steer=0;}
+    const fleetPose=f.vehicles[a.vehicle];Object.assign(fleetPose,p);fleetPose.id=fleet[a.vehicle].id;fleetPose.extra=fleet[a.vehicle].extra;}
    if(p.waiting)waiting++;
   }
   const beltClock=v==='A'?t-Math.max(0,Math.min(t,jam.end)-jam.start):t;let bi=0;

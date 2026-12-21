@@ -1,6 +1,6 @@
 import type {WarehouseLayout,XYZ} from '../warehouseTypes';
 import type {WorkerRole} from '../workerRoles';
-import {shiftPath,sampleShiftPath,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
+import {shiftPath,sampleShiftPath,WALK_CYCLE_M,type ShiftPath,type ShiftPose} from './twinShiftRoutes';
 import type {ShiftCargoFrame,ShiftWorkerFrame} from './twinShift';
 import type {CoordinatorManifest,CoordinatorStatus} from '../kpi/runKpis';
 import {apiFetch} from '../auth/session';
@@ -111,10 +111,10 @@ export function createCoordinatorTimeline(run:CoordinatorRunData,geo:Coordinator
    const p=frame.workers[i],list=ops.get(actors[i].actor_id)!;let op:Op|null=null,prev:Op|null=null;
    for(const o of list){if(o.start<=tick)prev=o;else break;}
    if(prev&&tick<prev.end)op=prev;
-   p.moving=p.working=p.waiting=p.loaded=p.cart=false;p.step=seconds*1.6+i*.79;
+   p.moving=p.working=p.waiting=p.loaded=p.cart=false;p.step=seconds*1.1+i*.79;
    if(op){
     busy++;p.phase=op.kind;p.loaded=!!op.carrying;p.cart=!!op.cart&&!!op.path;
-    if(op.path){sampleShiftPath(op.path,op.path.length*(tick-op.start)/Math.max(1,op.end-op.start),p,true);p.moving=true;}
+    if(op.path){const d=op.path.length*(tick-op.start)/Math.max(1,op.end-op.start);sampleShiftPath(op.path,d,p,true);p.step=d/WALK_CYCLE_M+i*.79;p.moving=true;}
     else{placeAt(p,op.source);p.working=true;}
    }else{placeAt(p,prev?prev.target:actors[i].node);p.phase=prev?'free':'not-started';}
   }
