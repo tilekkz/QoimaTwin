@@ -14,6 +14,40 @@ const advisoryResult = JSON.parse(
   readFileSync(new URL('api/result.json', advisoryFixtureDir), 'utf8'),
 ) as { planning_id: string };
 
+async function routeApiDefaults(
+  page: Page,
+  authMe: { status: number; body: Record<string, unknown> } = {
+    status: 401,
+    body: { status: 'failed', error: { code: 'unauthorized', message: 'Missing bearer token' } },
+  },
+): Promise<void> {
+  // Catch-all registered first (Playwright evaluates routes LIFO): no /api/** call can leak to the Vite proxy.
+  await page.route('**/api/**', (route) =>
+    route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'failed',
+        error: { code: 'not_found', message: 'Unstubbed API route' },
+      }),
+    }),
+  );
+  await page.route('**/api/v3/auth/me', (route) =>
+    route.fulfill({
+      status: authMe.status,
+      contentType: 'application/json',
+      body: JSON.stringify(authMe.body),
+    }),
+  );
+  await page.route('**/api/v3/auth/logout', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ revoked: true }),
+    }),
+  );
+}
+
 async function routeKpiRun(
   page: Page,
   runId: string,
@@ -62,6 +96,7 @@ test('1. unit: sanitizeNext accepts safe same-origin targets and rejects open re
 test('2. successful login stores session in sessionStorage, disables button while submitting, supports Enter, and redirects to sanitized next', async ({
   page,
 }) => {
+  await routeApiDefaults(page);
   const token = 'tok_secret_operator_12345';
   let releaseLogin: (() => void) | null = null;
   const loginHeld = new Promise<void>((resolve) => {
@@ -127,6 +162,7 @@ test('2. successful login stores session in sessionStorage, disables button whil
 });
 
 test('3. 401 shows Russian error message and stores nothing', async ({ page }) => {
+  await routeApiDefaults(page);
   await page.route('**/api/v3/auth/login', (route) =>
     route.fulfill({
       status: 401,
@@ -152,6 +188,10 @@ test('3. 401 shows Russian error message and stores nothing', async ({ page }) =
 });
 
 test('4. 503 auth_disabled shows disabled message with link to next', async ({ page }) => {
+  await routeApiDefaults(page, {
+    status: 200,
+    body: { authenticated: false, username: null, role: null },
+  });
   await page.route('**/api/v3/auth/login', (route) =>
     route.fulfill({
       status: 503,
@@ -178,6 +218,7 @@ test('4. 503 auth_disabled shows disabled message with link to next', async ({ p
 });
 
 test('5. network failure on login shows API unavailable message', async ({ page }) => {
+  await routeApiDefaults(page);
   await page.route('**/api/v3/auth/login', (route) => route.abort('connectionrefused'));
 
   await page.goto(`${baseURL}/login-v3.html`, { waitUntil: 'load' });
@@ -192,6 +233,7 @@ test('5. network failure on login shows API unavailable message', async ({ page 
 test('6. malicious next (//evil.example, https://evil.example) falls back to home-v3.html', async ({
   page,
 }) => {
+  await routeApiDefaults(page);
   for (const evil of ['//evil.example', 'https://evil.example']) {
     await page.route('**/api/v3/auth/login', (route) =>
       route.fulfill({
@@ -224,6 +266,7 @@ test('6. malicious next (//evil.example, https://evil.example) falls back to hom
 test('7. kpi-v3.html sends Authorization: Bearer after login, redirects on 401 with next, and logout clears session', async ({
   page,
 }) => {
+  await routeApiDefaults(page);
   const token = 'tok_kpi_bearer_98765';
   const authHeaders: Array<string | undefined> = [];
 
@@ -328,13 +371,10 @@ test('8. shell nav shows auth-disabled badge, signed-out login link, and treats 
   page,
 }) => {
   // Auth disabled
-  await page.route('**/api/v3/auth/me', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ authenticated: false, username: null, role: null }),
-    }),
-  );
+  await routeApiDefaults(page, {
+    status: 200,
+    body: { authenticated: false, username: null, role: null },
+  });
   await page.goto(`${baseURL}/home-v3.html`, { waitUntil: 'load' });
   await expect(page.locator('.qs-auth-badge')).toHaveText('Вход отключён');
 
@@ -371,6 +411,7 @@ test('8. shell nav shows auth-disabled badge, signed-out login link, and treats 
 test('9. advisory page disables Подтвердить and Отклонить for наблюдатель with visible reason', async ({
   page,
 }) => {
+  await routeApiDefaults(page);
   await page.route(`**/api/v3/offer-plans/${advisoryResult.planning_id}/**`, (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const rest = pathname.replace(new RegExp(`^/api/v3/offer-plans/${advisoryResult.planning_id}`), '');
