@@ -37,6 +37,7 @@ import type {ControlTowerHandle} from './twinControlTower';
 import type {CoordinatorTimeline} from './coordinatorRun';
 import {formatCompareDelta,formatCompareDeltaPct,formatCompareValue,type CompareKpiRow,type CompareRunsReport} from '../kpi/compareKpis';
 import {SIDE_SHIFT} from './twinRender';
+import type {FilmLookEffectsState} from './twinFilmLook';
 import type {Variant} from './twinScenario';
 
 /**
@@ -104,9 +105,12 @@ export type FilmContext={
   frameState():{target:XYZ;span:number;dir:XYZ};
  };
  twin:{
-  setFilmCamera(cam:THREE.PerspectiveCamera|null):void;
+  setFilmMode(on:boolean):void;
+  setFilmCamera(cam:THREE.PerspectiveCamera|null,target?:XYZ,shadowSpan?:number,effectWeight?:number):void;
   setFilmFullBleed(on:boolean):void;
   setFilmRing(pos:XYZ|null,alpha?:number):void;
+  filmEffectsState():FilmLookEffectsState|null;
+  filmFrameStats():{count:number;avg:number;p95:number}|null;
   setHeroVehicle(id:string|null,v?:Variant):void;
   vehiclePose(id:string,v?:Variant):FilmVehiclePose|null;
   actorPose(id:string,v?:Variant):FilmActorPose|null;
@@ -167,6 +171,8 @@ export type FilmHandle={
   startTime_s:number;
   usingPerspective:boolean;
   autoplay:boolean;
+  effects:FilmLookEffectsState|null;
+  frameMs:{count:number;avg:number;p95:number}|null;
  };
  dispose():void;
 };
@@ -590,7 +596,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   return {p,target,camPos,dist,yaw,elev,visibleHeight};
  }
 
- function applyPerspective(camPos:XYZ,target:XYZ,fov:number,dist:number){
+ function applyPerspective(camPos:XYZ,target:XYZ,fov:number,dist:number,shadowSpan=22,effectWeight=1){
   perspCam.fov=fov;
   perspCam.near=Math.max(0.2,dist-450);
   perspCam.far=dist+450;
@@ -598,7 +604,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   perspCam.lookAt(target[0],target[1],target[2]);
   perspCam.updateMatrixWorld();
   usingPerspective=true;
-  ctx.twin.setFilmCamera(perspCam);
+  ctx.twin.setFilmCamera(perspCam,target,shadowSpan,effectWeight);
  }
 
  function disablePerspective(){
@@ -772,10 +778,8 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   }
   const h=computeHeroCamera(now);
   lastHero=h;
-  ctx.scene.frameAt(h.target,22,[0,1,0]);
-  applyPerspective(h.camPos,h.target,HERO_FOV_DEG,h.dist);
+  applyPerspective(h.camPos,h.target,HERO_FOV_DEG,h.dist,22,1);
   ctx.twin.setFilmRing(null,0);
-  ctx.twin.draw();
   if(titleVisible&&titleStartedAt>0&&now-titleStartedAt>=TITLE_DURATION_MS){
    setTitleVisible(false);
   }
@@ -820,8 +824,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   ctx.twin.setFilmRing([p.x,0,p.z],ringAlpha);
 
   if(u<1){
-   applyPerspective(camPos,target,fov,dist);
-   ctx.twin.draw();
+   applyPerspective(camPos,target,fov,dist,22+e*28,1-e);
    raf=requestAnimationFrame(tickCrane);
    return;
   }
@@ -1040,6 +1043,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  document.addEventListener('keydown',onKeyDown,true);
 
  // Start film playback at 1x on the deterministic start time and enter the requested beat.
+ ctx.twin.setFilmMode(true);
  ctx.setSpeed(1);
  ctx.seek(effectiveStartTime_s);
  ctx.setPlaying(boot.initialBeat!==OUTRO_BEAT);
@@ -1064,6 +1068,8 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    startTime_s:effectiveStartTime_s,
    usingPerspective,
    autoplay,
+   effects:ctx.twin.filmEffectsState(),
+   frameMs:ctx.twin.filmFrameStats(),
   }),
   dispose(){
    if(disposed)return;
@@ -1074,6 +1080,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    outroEl.remove();
    delete ctx.app.dataset.filmTitle;
    disablePerspective();
+   ctx.twin.setFilmMode(false);
    ctx.twin.setFilmFullBleed(false);
    ctx.twin.setFilmRing(null,0);
    ctx.twin.setHeroVehicle(null);

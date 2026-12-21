@@ -153,6 +153,18 @@ body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
  box-shadow:0 0 0 2px rgba(14,128,118,.14),0 20px 44px -12px rgba(14,128,118,.26),inset 0 1px 0 rgba(255,255,255,.95);
 }
 
+/* Subtle cinematic vignette overlay for perspective beats 0–1 (zero GPU post-process bandwidth). */
+.tw-app[data-film="1"]::after{
+ content:'';
+ position:fixed;
+ inset:0;
+ z-index:4;
+ pointer-events:none;
+ opacity:var(--film-vig,0);
+ background:radial-gradient(ellipse 74% 72% at 50% 50%,rgba(12,22,22,0) 48%,rgba(12,22,22,0.10) 78%,rgba(12,22,22,0.26) 100%);
+ will-change:opacity;
+}
+
 /* Minimal title overlay during the first 2 s of Beat 0. */
 .tw-app[data-film="1"] .tw-film-title{
  position:absolute;

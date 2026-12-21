@@ -7,6 +7,7 @@ import type {WarehouseLayoutPlan} from '../warehouseLayoutPlan';
 import type {WarehouseLayoutAccessResult} from '../warehouseLayoutAccess';
 import type {RoutePolicy} from '../warehouseRouting';
 import type {Effects,Variant} from './twinScenario';
+import type {FilmContactEntry} from './twinFilmLook';
 import {createTwinShiftGenerator} from './twinShift';
 import type {CoordinatorTimeline} from './coordinatorRun';
 import type {ShiftPose} from './twinShiftRoutes';
@@ -27,6 +28,8 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  const robotsReady=new Set<()=>void>();
  let dispatch:{A:DispatcherTimeline;B:DispatcherTimeline;evaluation:DispatchEvaluation}|undefined,dispatchBuild:AbortController|undefined;
  let currentPlan=plan,viewCamera:THREE.Camera|undefined,viewIsPerspective=false;
+ let filmShadows=false,filmContacts=false;
+ const contactEntries:FilmContactEntry[]=[];
  let heroVehicleId:string|null=null,heroVehicleVariant:Variant='A';
  let heroRig:THREE.Object3D|undefined,heroLoad:THREE.Group|undefined;
  const heroWheels:{node:THREE.Object3D;base:THREE.Quaternion;radius:number}[]=[];
@@ -179,11 +182,21 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  }
  scene.add(root);root.updateWorldMatrix(true,true);
  const base=new THREE.Matrix4();
+ function setFilmShadows(on:boolean){
+  filmShadows=on;
+  for(const b of [cubeBatches.dark,cubeBatches.yellow,cubeBatches.wood,cubeBatches.carton,cubeBatches.teal,cubeBatches.rubber,wheels,truckBody,truckWheels]){
+   b.mesh.castShadow=on;
+  }
+  for(const part of parts)part.mesh.castShadow=on;
+  if(heroRig)heroRig.traverse(n=>{if(n instanceof THREE.Mesh)n.castShadow=on;});
+ }
+ function setFilmContacts(on:boolean){filmContacts=on;if(!on)contactEntries.length=0;}
+ function pushContact(x:number,z:number,sx:number,sz:number,yaw:number){contactEntries.push({x,z,sx,sz,yaw});}
  function apply(v:Variant,t:number){
   if(disposed)return;
   const isRun=inRunMode(),tl=runs[v];
   const f=isRun?(tl?tl.sample(Math.min(t,tl.horizon_s)):{...emptyFrame,at:t}):{...generator.sample(v,t),carts:[] as ShiftPose[]};
-  variant=v;at=isRun?t:f.at;const frameT=f.at;for(const b of batches)b.count=0;let nativeIndex=0;nativeVisibleIds.length=0;farVisibleIds.length=0;
+  variant=v;at=isRun?t:f.at;const frameT=f.at;for(const b of batches)b.count=0;if(filmContacts)contactEntries.length=0;let nativeIndex=0;nativeVisibleIds.length=0;farVisibleIds.length=0;
   const automated=automation&&v==='B'&&!isRun?robots:undefined,robotFrame=automated?.at(frameT);
   const heroIdx=!automated&&heroVehicleId&&v===heroVehicleVariant?f.vehicles.findIndex(x=>x.id===heroVehicleId):-1;
   if(automated&&robotFrame)robotScene?.apply(robotFrame.robots,automated.docks);else robotScene?.hide();
@@ -194,10 +207,11 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
    if(driver&&p.vehicle===heroIdx&&heroRig)continue;
    pose(p,m,Math.sin(p.yaw)*shift,driver?.4:0,Math.cos(p.yaw)*shift);
    if(driver){const veh=f.vehicles[p.vehicle!];pose(veh,m,0,.27,0);}
+   else if(filmContacts){pushContact(p.x+Math.sin(p.yaw)*shift,p.z+Math.cos(p.yaw)*shift,0.78,0.78,p.yaw);}
    if(far&&!detail&&!driver){far.mesh.setMatrixAt(far.count,m);far.mesh.setColorAt(far.count++,color.set(WORKER_ROLE_DEFINITIONS[p.role].color));farVisibleIds.push(p.id);}
    const frame=Math.floor(p.step*24)%24,workFrame=Math.floor(frameT*3+i)%12;
    if(detail||!far||driver){for(const part of parts){partMatrix.multiplyMatrices(m,driver?part.seat:p.moving?p.cart||p.loaded?part.carry[frame]:part.poses[frame]:p.working||p.cart?part.work[workFrame]:part.rest);part.mesh.setMatrixAt(nativeIndex,partMatrix);if(part.tint)part.mesh.setColorAt(nativeIndex,color.set(WORKER_ROLE_DEFINITIONS[p.role].color));}nativeVisibleIds.push(p.id);nativeIndex++;}
-   if(p.cart){pose(p,base);cart(base,p.loaded);}
+   if(p.cart){pose(p,base);cart(base,p.loaded);if(filmContacts)pushContact(p.x+Math.sin(p.yaw)*0.33,p.z+Math.cos(p.yaw)*0.33,0.92,1.08,p.yaw);}
    else if(p.loaded&&!driver&&p.role!=='packer'){put(cubeBatches.carton,m,0,1.03,.4,.42,.34,.34);}
    if(p.extra){pose(p,base);put(extraRings,base,0,.025,0,1,1,1);}
    if(p.waiting&&effects!=='off'){pose(p,base);put(halos,base,0,.035,0,1,1,1);if(effects==='full')put(alerts,base,0,2.2,0,1,1,1);}
@@ -207,6 +221,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   let heroPlaced=false;
   if(!automated)for(let vi=0;vi<f.vehicles.length;vi++){
    const p=f.vehicles[vi];if(!inView(p))continue;
+   if(filmContacts)pushContact(p.x-Math.sin(p.yaw)*0.1,p.z-Math.cos(p.yaw)*0.1,1.65,2.45,p.yaw);
    if(vi===heroIdx&&heroRig){
     heroRig.visible=true;heroRig.position.set(p.x,p.y,p.z);heroRig.rotation.set(0,p.yaw,0);
     const signedPos=p.x*Math.sin(p.yaw)+p.z*Math.cos(p.yaw);
@@ -219,15 +234,16 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   if(heroRig&&!heroPlaced)heroRig.visible=false;
   if(robotFrame){for(const p of robotFrame.belt){pose(p,base);cargo(base,false);}}
   else for(const p of f.belt)if(p.visible){pose(p,base);cargo(base,false);}
-  for(const p of f.staging)if(p.visible){pose(p,base);cargo(base,true,p.kind==='oversize');}
-  for(const c of f.carts)if((c as {visible?:boolean}).visible!==false){pose(c,base);cart(base,false);}
+  for(const p of f.staging)if(p.visible){pose(p,base);cargo(base,true,p.kind==='oversize');if(filmContacts)pushContact(p.x,p.z,p.kind==='oversize'?2.0:1.4,1.2,p.yaw);}
+  for(const c of f.carts)if((c as {visible?:boolean}).visible!==false){pose(c,base);cart(base,false);if(filmContacts)pushContact(c.x+Math.sin(c.yaw)*0.33,c.z+Math.cos(c.yaw)*0.33,0.92,1.08,c.yaw);}
   // The rejected oversize pallet is beside LONG, placed from the plan-derived fleet path.
   if(!isRun&&shiftProblemActive('slot-fit',v,frameT)){pose(generator.rejectedPallet,base);cargo(base,true,true);if(effects!=='off')put(alerts,base,0,1.7,0,2,2,2);}
   for(const g of gateFrames){const alongX=Math.abs(g.outward_normal[2])>0,tx=alongX?1:0,tz=alongX?0:g.outward_normal[0]>0?1:-1;temp.position.set(g.world_pos[0]+g.outward_normal[0]*5.2+tx*7,-.025,g.world_pos[2]+g.outward_normal[2]*5.2+tz*7);temp.rotation.set(0,0,0);temp.scale.copy(ONE);temp.updateMatrix();base.copy(temp.matrix);put(aprons,base,0,0,0,alongX?22:10,.05,alongX?10:22);}
-  for(const p of f.trucks)if(p.visible){pose(p,base);put(truckBody,base,0,1.9,-.8,2.5,2.8,5.8);put(cubeBatches.teal,base,0,1.15,2.9,2.4,1.8,1.5);put(cubeBatches.dark,base,0,1.78,3.45,2.08,.62,.08);for(const x of TRUCK_SIDES)for(const z of TRUCK_AXLES)put(truckWheels,base,x,.5,z,.22,.5,.5);put(cubeBatches.dark,base,0,.6,-.5,2.3,.32,7);}
+  for(const p of f.trucks)if(p.visible){pose(p,base);put(truckBody,base,0,1.9,-.8,2.5,2.8,5.8);put(cubeBatches.teal,base,0,1.15,2.9,2.4,1.8,1.5);put(cubeBatches.dark,base,0,1.78,3.45,2.08,.62,.08);for(const x of TRUCK_SIDES)for(const z of TRUCK_AXLES)put(truckWheels,base,x,.5,z,.22,.5,.5);put(cubeBatches.dark,base,0,.6,-.5,2.3,.32,7);if(filmContacts)pushContact(p.x,p.z,3.2,7.4,p.yaw);}
   for(const b of batches){if(b.native)continue;b.mesh.count=b.count;b.mesh.instanceMatrix.needsUpdate=true;}
   root.updateWorldMatrix(true,false);
   if(heroRig&&heroRig.visible)heroRig.updateMatrixWorld(true);
+  void filmShadows;
  }
  function actorPosition(v:Variant,t:number,id:string):XYZ|undefined{
   const isRun=inRunMode(),tl=runs[v];
@@ -264,7 +280,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  function setRun(next:CoordinatorTimeline|undefined,v:Variant='A'){if(disposed)return;if(next)runs[v]=next;else delete runs[v];apply(variant,at);}
  function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();heroRig?.removeFromParent();heroRig=undefined;heroLoad=undefined;heroWheels.length=0;root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
  if(!runMode){buildRobots();buildDispatcher();}
- return {apply,actorPosition,actorPose,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,runTimeline:(v:Variant='A')=>runs[v]??null,setHeroVehicle,vehiclePose,
+ return {apply,actorPosition,actorPose,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,runTimeline:(v:Variant='A')=>runs[v]??null,setHeroVehicle,vehiclePose,setFilmShadows,setFilmContacts,filmContacts:()=>contactEntries as readonly FilmContactEntry[],
   runSummary:(t:number,v:Variant='A')=>{const tl=runs[v];if(!tl)return null;return {run_id:tl.run_id,horizon_s:tl.horizon_s,beyond_horizon:t>tl.horizon_s,...tl.sample(Math.min(t,tl.horizon_s)).summary};},
   runFrame:(t:number,v:Variant='A')=>{const tl=runs[v];return tl?tl.sample(Math.min(t,tl.horizon_s)):null;},
   robotsReady:()=>!!robots,onRobotsReady:(f:()=>void)=>{robotsReady.add(f);return ()=>robotsReady.delete(f);},

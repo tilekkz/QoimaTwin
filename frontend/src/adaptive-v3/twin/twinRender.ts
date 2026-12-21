@@ -17,6 +17,7 @@ import type {WarehouseLayoutAccessResult} from '../warehouseLayoutAccess';
 import {createTwinLayoutVariant,type TwinLayoutPlan} from './twinLayoutVariant';
 import {ATMO_ZONES,activePulses,sampleAtmosphere,type AtmoState,type Variant} from './twinScenario';
 import {reactionsAt,visibleReactions,type Bubble,type Effects,type WorkerSpot} from './twinScenario';
+import {createFilmLook,type FilmLookConfig,type FilmLookHandle} from './twinFilmLook';
 
 export type Mode='side'|'swipe';
 export type Pose={position:XYZ;yaw:number;dims:XYZ};
@@ -64,6 +65,12 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  let motion:TwinShiftScene|undefined,automation=false,selectedRobot:string|null=null;
  const robotsListeners=new Set<()=>void>();
  let filmCam:THREE.PerspectiveCamera|null=null,filmFullBleed=false,filmRingPos:XYZ|null=null,filmRingAlpha=0;
+ let filmMode=false,filmLook:FilmLookHandle|null=null,filmTarget:XYZ=[72,1.5,36],filmShadowSpan=22,filmEffectWeight=1;
+ const FILM_FRAME_CAP=120,filmFrameTimes=new Float64Array(FILM_FRAME_CAP);
+ let filmFrameIdx=0,filmFrameCount=0,filmLastDrawAt=0;
+ function recordFilmFrame(now:number){if(!filmMode)return;if(filmLastDrawAt>0){const dt=now-filmLastDrawAt;if(dt>0&&dt<500){filmFrameTimes[filmFrameIdx]=dt;filmFrameIdx=(filmFrameIdx+1)%FILM_FRAME_CAP;if(filmFrameCount<FILM_FRAME_CAP)filmFrameCount++;}}filmLastDrawAt=now;}
+ function filmFrameStats(){if(!filmMode||!filmFrameCount)return {count:0,avg:0,p95:0};const arr=Array.from(filmFrameTimes.subarray(0,filmFrameCount)).sort((a,b)=>a-b);const avg=arr.reduce((x,y)=>x+y,0)/arr.length;const p95=arr[Math.min(arr.length-1,Math.floor(arr.length*.95))];return {count:arr.length,avg:+avg.toFixed(2),p95:+p95.toFixed(2)};}
+ function ensureFilmLook(){if(!filmMode||!ctx||filmLook)return;filmLook=createFilmLook(ctx.renderer,ctx.scene,bundle);motion?.setFilmShadows(true);motion?.setFilmContacts(true);}
  const motionLights=new Map<THREE.Object3D,number>();
  const zoneEdgesA=new Map<string,THREE.BufferGeometry>(),zoneEdgesB=new Map<string,THREE.BufferGeometry>();
  const overlay=new THREE.Scene(),owned:(THREE.BufferGeometry|THREE.Material)[]=[];
@@ -283,7 +290,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  function setMotion(next:TwinShiftScene){
   if(!ctx)throw Error('Warehouse scene is not ready');motion?.dispose();motion=next;
   ctx.scene.traverse(node=>{if(node instanceof THREE.Light){if(!motionLights.has(node))motionLights.set(node,node.layers.mask);node.layers.enable(1);}});
-  motion.setEffects(effects);motion.setAutomation(automation);
+  motion.setEffects(effects);motion.setAutomation(automation);if(filmMode){motion.setFilmShadows(true);motion.setFilmContacts(true);}
   warmMotion(()=>{});motion.onRobotsReady(()=>warmMotion(()=>{for(const f of robotsListeners)f();}));version++;draw();
  }
  /** Starts linking every program `scene` needs when drawn into `target` (null = the canvas), with and without
@@ -322,7 +329,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   motionCalls=0;motionTriangles=0;if(!motion||!motionWarm)return;
   const background=scene.background,mask=camera.layers.mask,autoUpdate=scene.matrixWorldAutoUpdate;
   try{
-   scene.background=null;camera.layers.set(1);
+   scene.background=null;camera.layers.set(1);if(filmMode&&filmLook)filmLook.updateDynamicContacts(motion.filmContacts());
    // Dynamic instances only change their buffers. Their object transforms stay at
    // the origin; traversing all hidden native rigs twice per pass wastes the cache.
    for(const light of motionLights.keys()){light.updateWorldMatrix(true,false);if(light instanceof THREE.DirectionalLight)light.target.updateWorldMatrix(true,false);}
@@ -476,12 +483,31 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   if(frame===lastDrawFrame){if(!deferredDraw)deferredDraw=requestAnimationFrame(()=>{deferredDraw=0;if(Number(document.timeline.currentTime??performance.now())!==lastDrawFrame)draw();});return;}
   lastDrawFrame=frame;const {renderer,scene,camera}=ctx,[W,H]=canvasSize(renderer.domElement);if(!W||!H)return;
   if(filmCam){
+   const t0=performance.now();recordFilmFrame(t0);
+   if(filmMode)ensureFilmLook();
    const list=passes(W,H),vp=list[0]?.vp??{x:0,y:0,w:W,h:H},savedBg=scene.background;
    let fShift=NO_SHIFT;
    renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);renderer.setClearColor(GAP);renderer.clear();
    for(const v of ['A','B'] as Variant[])layers[v].hidden=true;
    filmCam.aspect=vp.w/Math.max(1,vp.h);filmCam.updateProjectionMatrix();
    renderer.setScissorTest(true);renderer.setViewport(vp.x,H-vp.y-vp.h,vp.w,vp.h);renderer.setScissor(vp.x,H-vp.y-vp.h,vp.w,vp.h);
+   if(filmLook){
+    try{
+     motion?.setDetail(true);motion?.setView(filmCam);apply('A');overlayFor('A');
+     const hasB=list.length>1;
+     filmLook.renderPerspective(filmCam,overlay,filmTarget,filmShadowSpan,filmEffectWeight,motion?.filmContacts()??[],hasB?(cam)=>{
+      cam.position.sub(B_SHIFT);cam.updateMatrixWorld();fShift=B_SHIFT;
+      scene.background=null;renderer.autoClear=false;apply('B');renderer.render(scene,cam);
+      cam.position.add(B_SHIFT);cam.updateMatrixWorld();fShift=NO_SHIFT;scene.background=savedBg;
+     }:null);
+     totals.draws++;totals.scene_renders++;
+     stats={passes:hasB?2:1,rendered:1,reprojected:0,calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,cpu_ms:+(performance.now()-t0).toFixed(2),scene_ms:+(performance.now()-t0).toFixed(2),dom_ms:0};
+    }finally{
+     if(fShift!==NO_SHIFT){filmCam.position.add(fShift);filmCam.updateMatrixWorld();}
+     scene.background=savedBg;renderer.autoClear=true;renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);apply('A',false);
+    }
+    return;
+   }
    try{
     for(let i=0;i<list.length;i++){
      const p=list[i];
@@ -504,7 +530,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   if(lastQuat.angleTo(camera.quaternion)>1e-6){lastQuat.copy(camera.quaternion);rotatedAt=performance.now();}
   const rotating=performance.now()-rotatedAt<ROTATING_HOLD_MS;
   if(rotating){clearTimeout(sharpenTimer);sharpenTimer=window.setTimeout(()=>{sharpenTimer=0;draw();},ROTATING_HOLD_MS+20);}
-  const t0=performance.now(),pr=renderer.getPixelRatio()*(rotating?ROTATING_SCALE:1),view=`${version}|${camera.position.toArray()}|${camera.quaternion.toArray()}|${camera.zoom}|${span}`;
+  const t0=performance.now();if(filmMode){recordFilmFrame(t0);ensureFilmLook();filmLook?.prepareOrtho();}
+  const pr=renderer.getPixelRatio()*(rotating?ROTATING_SCALE:1),view=`${version}|${camera.position.toArray()}|${camera.quaternion.toArray()}|${camera.zoom}|${span}`;
   let calls=0,tris=0,tScene=0,tDom=0,rendered=0,reprojected=0,shifted=NO_SHIFT;
   // Plan: passes without a usable image must render; of the merely stale ones only the oldest renders this frame.
   // Each cached image is rendered with a whole-pixel margin around the view, so pans and gentle zoom-outs are
@@ -672,7 +699,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>v==='B'?layout?.bounds(kind,id)??null:null,
   /** Camera framing for a zone floor, for 'take me there' from the state list. */
   zoneFocus(id:string,v:Variant='A'){const source=zones.get(id),planned=v==='B'?layout?.zones.get(id)?.floor_bounds_xz_m:undefined;const z=planned??source;if(!z)return null;const w=z.max[0]-z.min[0],d=z.max[1]-z.min[1],o=mode==='side'&&v==='B'?SIDE_SHIFT[2]:0;return {target:[(z.min[0]+z.max[0])/2,0,(z.min[1]+z.max[1])/2+o] as XYZ,span:Math.min(184,Math.max(24,Math.max(w,d)*1.2+8))};},
-  stats:()=>({...stats,totals:{...totals},pixelRatio:ctx?.renderer.getPixelRatio()??0,shadows:ctx?.renderer.shadowMap.enabled??false}),
+  stats:()=>({...stats,totals:{...totals},pixelRatio:ctx?.renderer.getPixelRatio()??0,shadows:ctx?.renderer.shadowMap.enabled??false,filmEffects:filmMode&&filmLook?filmLook.effectsState(!!filmCam):null,filmFrameMs:filmMode?filmFrameStats():null}),
   actorPosition:(id:string,v:Variant='A')=>variantHead(id,v)?.toArray() as XYZ|undefined,
   setEffects(next:Effects,nextBudget:number){effects=next;motion?.setEffects(next);budget=Math.min(BUDGET_MAX,nextBudget);draw();},
   setSelectedActor(id:string|null){selectedActor=id;draw();},
@@ -690,7 +717,11 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   setSelected(id:string|null){selected=id;draw();},
   /** Marks a picked object that is neither a moved unit nor a worker, per copy (null clears). */
   setFocus(f:Partial<Record<Variant,Pose>>|null){focus=f;draw();},
-  setFilmCamera(cam:THREE.PerspectiveCamera|null){filmCam=cam;draw();},
+  setFilmMode(on:boolean,config?:Partial<FilmLookConfig>){if(on===filmMode&&!config)return;filmMode=on;filmFrameIdx=0;filmFrameCount=0;filmLastDrawAt=0;if(on){if(ctx){if(!filmLook)filmLook=createFilmLook(ctx.renderer,ctx.scene,bundle,config);else if(config)filmLook.setConfig(config);}motion?.setFilmShadows(true);motion?.setFilmContacts(true);}else{filmLook?.dispose();filmLook=null;motion?.setFilmShadows(false);motion?.setFilmContacts(false);}version++;draw();},
+  setFilmLookConfig(config:Partial<FilmLookConfig>){filmLook?.setConfig(config);version++;draw();},
+  filmEffectsState:()=>filmMode&&filmLook?filmLook.effectsState(!!filmCam):null,
+  filmFrameStats:()=>filmMode?filmFrameStats():null,
+  setFilmCamera(cam:THREE.PerspectiveCamera|null,target?:XYZ,shadowSpan?:number,effectWeight=1){filmCam=cam;if(target)filmTarget=target;if(shadowSpan!==undefined)filmShadowSpan=shadowSpan;filmEffectWeight=effectWeight;draw();},
   setFilmFullBleed(on:boolean){if(on===filmFullBleed)return;filmFullBleed=on;version++;draw();},
   setFilmRing(pos:XYZ|null,alpha=1){filmRingPos=pos;filmRingAlpha=pos?Math.max(0,Math.min(1,alpha)):0;draw();},
   setHeroVehicle(id:string|null,v:Variant='A'){motion?.setHeroVehicle(id,v);version++;draw();},
@@ -698,6 +729,6 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   actorPose:(id:string,v:Variant='A')=>motion?.actorPose(v,t,id)??null,
   runTimeline:(v:Variant='A')=>motion?.runTimeline(v)??null,
   highlightZone,setGateTags,
-   dispose(){lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();warmTarget.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
+   dispose(){filmLook?.dispose();filmLook=null;filmMode=false;lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();warmTarget.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
  };
 }

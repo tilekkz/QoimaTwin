@@ -93,7 +93,31 @@ test('?film=1&beat=0 hides top nav, panels, dock, minimap and badges without con
   expect(snap.film.beat).toBe(0);
   expect(snap.film.usingPerspective).toBe(true);
   expect(snap.film.heroVehicle).toBe('DEMO-FL3');
+  expect(snap.film.effects?.enabled).toBe(true);
+  expect(snap.film.effects?.shadows).toBe(true);
+  expect(snap.film.effects?.contactShadows).toBe(true);
+  expect(snap.film.effects?.materialTuning).toBe(true);
+  expect(snap.film.frameMs).toBeTruthy();
+  expect(snap.perf?.filmEffects?.enabled).toBe(true);
 
+  expect(errors).toEqual([]);
+});
+
+test('normal twin without ?film=1 reports no film effects or film frame telemetry', async ({ page }) => {
+  test.slow(!!process.env.CI, 'software WebGL on CI');
+  const errors = trackErrors(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/twin-v3.html`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+
+  const app = page.locator('#twin');
+  await expect(app).not.toHaveAttribute('data-film', '1');
+
+  const snap = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  expect(snap.film).toBeNull();
+  expect(snap.perf?.filmEffects).toBeNull();
+  expect(snap.perf?.filmFrameMs).toBeNull();
   expect(errors).toEqual([]);
 });
 
