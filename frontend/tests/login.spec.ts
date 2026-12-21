@@ -5,6 +5,7 @@ import {
   SESSION_STORAGE_KEY,
   sanitizeNext,
 } from '../src/adaptive-v3/auth/session';
+import { routeApiDefaults as routeBaseApiDefaults, type AuthMeStub } from './api-defaults';
 
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
 const kpiFixtureDir = new URL('./fixtures/coordinator-run/', import.meta.url);
@@ -16,29 +17,12 @@ const advisoryResult = JSON.parse(
 
 async function routeApiDefaults(
   page: Page,
-  authMe: { status: number; body: Record<string, unknown> } = {
+  authMe: AuthMeStub = {
     status: 401,
     body: { status: 'failed', error: { code: 'unauthorized', message: 'Missing bearer token' } },
   },
 ): Promise<void> {
-  // Catch-all registered first (Playwright evaluates routes LIFO): no /api/** call can leak to the Vite proxy.
-  await page.route('**/api/**', (route) =>
-    route.fulfill({
-      status: 404,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        status: 'failed',
-        error: { code: 'not_found', message: 'Unstubbed API route' },
-      }),
-    }),
-  );
-  await page.route('**/api/v3/auth/me', (route) =>
-    route.fulfill({
-      status: authMe.status,
-      contentType: 'application/json',
-      body: JSON.stringify(authMe.body),
-    }),
-  );
+  await routeBaseApiDefaults(page, authMe);
   await page.route('**/api/v3/auth/logout', (route) =>
     route.fulfill({
       status: 200,

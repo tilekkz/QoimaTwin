@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readdirSync } from 'node:fs';
+import { routeApiDefaults } from './api-defaults';
 
 // Every V3 page in the build opens without an uncaught error and draws its main view.
 // The preview server has no backend, so pages that call /api must degrade, not crash.
@@ -14,6 +15,7 @@ for (const name of pages) {
     test.slow(!!process.env.CI, 'software WebGL on CI');
     const errors: string[] = [];
     page.on('pageerror', e => errors.push(String(e)));
+    await routeApiDefaults(page);
     await page.goto(baseURL + '/' + name, { waitUntil: 'load' });
     await expect(page.locator('canvas, main').first()).toBeVisible({ timeout: 20_000 });
     await page.waitForTimeout(1500);

@@ -15,6 +15,7 @@ import {
   formatCompareDeltaPct,
   formatCompareValue,
 } from '../src/adaptive-v3/kpi/compareKpis';
+import { routeApiDefaults } from './api-defaults';
 
 const dirA = new URL('./fixtures/coordinator-run/', import.meta.url);
 const dirB = new URL('./fixtures/coordinator-run-b/', import.meta.url);
@@ -346,6 +347,7 @@ test('5. page e2e: kpi-v3.html?run=A&runB=B renders comparison table, chart, 3D 
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
 
+  await routeApiDefaults(page);
   await routeFixture(page, kpisA.run_id, dirA);
   await routeFixture(page, kpisB.run_id, dirB);
 
@@ -585,6 +587,7 @@ test('7. comparison mode at 1440x900: no horizontal overflow, no signed zero, an
   page.on('pageerror', (e) => errors.push(String(e)));
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  await routeApiDefaults(page);
   await routeFixture(page, kpisA.run_id, dirA);
   await routeFixture(page, kpisB.run_id, dirB);
 

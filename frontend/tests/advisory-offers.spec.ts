@@ -15,6 +15,7 @@ import {
   type OfferPlanDecision,
   type OfferPlanResult,
 } from '../src/adaptive-v3/advisory/advisoryOffer';
+import { routeApiDefaults } from './api-defaults';
 
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
 
@@ -369,6 +370,7 @@ test('3. browser e2e: offline boot, persistent banner, badge, and invalid ?plan=
     }
   });
 
+  await routeApiDefaults(page);
   await page.goto(`${baseURL}/advisory-v3.html?plan=../bad`, { waitUntil: 'load' });
   await expect(page.locator('#adv-banner')).toBeVisible();
   await expect(page.locator('#adv-banner')).toContainText(
@@ -394,6 +396,7 @@ test('4. browser e2e: real evaluated-noop and infeasible-occupied fixtures rende
     }
   });
 
+  await routeApiDefaults(page);
   await routeOfferPlanFixture(page, noopResult.planning_id, noopDir);
   await routeOfferPlanFixture(page, infeasibleResult.planning_id, infeasibleDir);
 
@@ -451,6 +454,7 @@ test('5. browser e2e: mocked planned flow — Confirm/Reject persist across relo
     }
   });
 
+  await routeApiDefaults(page);
   await page.route(`**/api/v3/offer-plans/${mock.result.planning_id}/**`, (route) => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname.endsWith('/result')) {
@@ -535,6 +539,7 @@ test('6. layout at 1440x900: no horizontal overflow in default font AND forced w
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await routeApiDefaults(page);
   await routeOfferPlanFixture(page, noopResult.planning_id, noopDir);
 
   await page.goto(`${baseURL}/advisory-v3.html?plan=${noopResult.planning_id}`, { waitUntil: 'load' });
@@ -581,6 +586,7 @@ test('6. layout at 1440x900: no horizontal overflow in default font AND forced w
 test('7. shared nav: active tab bounding box is fully inside .qs-tabs on advisory-v3.html and kpi-v3.html at 1440x900 and 1366x768', async ({
   page,
 }) => {
+  await routeApiDefaults(page);
   await routeOfferPlanFixture(page, noopResult.planning_id, noopDir);
 
   const pagesToCheck = [

@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { routeApiDefaults } from './api-defaults';
 
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
 const frontendRoot = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 
 test('home-v3 hero CTAs link to twin and film mode', async ({ page }) => {
+  await routeApiDefaults(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${baseURL}/home-v3.html`, { waitUntil: 'load' });
 
@@ -21,6 +23,7 @@ test('home-v3 hero CTAs link to twin and film mode', async ({ page }) => {
 });
 
 test('home-v3 links resolve to existing pages and advisory guardrail is clear', async ({ page }) => {
+  await routeApiDefaults(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${baseURL}/home-v3.html`, { waitUntil: 'load' });
 
@@ -42,14 +45,7 @@ test('home-v3 links resolve to existing pages and advisory guardrail is clear', 
 });
 
 test('home-v3 has no console errors and no horizontal overflow at 1440x900, 1920x1080, and 1024x768', async ({ page }) => {
-  // Stub the shell auth probe because vite preview runs without the backend API.
-  await page.route('**/api/v3/auth/me', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ authenticated: false, username: null, role: null }),
-    }),
-  );
+  await routeApiDefaults(page);
 
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -77,6 +73,7 @@ test('home-v3 has no console errors and no horizontal overflow at 1440x900, 1920
 });
 
 test('home-v3 respects prefers-reduced-motion for the hero video', async ({ page }) => {
+  await routeApiDefaults(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${baseURL}/home-v3.html`, { waitUntil: 'load' });

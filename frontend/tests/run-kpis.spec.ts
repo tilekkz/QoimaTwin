@@ -10,6 +10,7 @@ import {
   type CoordinatorStatus,
   type RawCoordinatorEvent,
 } from '../src/adaptive-v3/kpi/runKpis';
+import { routeApiDefaults } from './api-defaults';
 
 const dir = new URL('./fixtures/coordinator-run/', import.meta.url);
 const kpis = JSON.parse(readFileSync(new URL('backend-kpis.json', dir), 'utf8')) as {
@@ -286,6 +287,7 @@ test('4. page test: renders fixture KPIs matching runKpis and reacts live to thr
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
 
+  await routeApiDefaults(page);
   await page.route(`**/api/v3/coordinator-runs/${kpis.run_id}**`, (route) => {
     const rest = new URL(route.request().url()).pathname.split(kpis.run_id)[1];
     const p =
@@ -631,6 +633,7 @@ test('11. defects #4 and #9: kpi page shows visible reasons for dashes and never
 }) => {
   const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
   const emptyRunId = 'empty-no-status';
+  await routeApiDefaults(page);
   await page.route(`**/api/v3/coordinator-runs/${emptyRunId}**`, (route) => {
     const rest = new URL(route.request().url()).pathname.split(emptyRunId)[1];
     if (rest === '/manifest') {
@@ -761,6 +764,7 @@ test('11. defects #4 and #9: kpi page shows visible reasons for dashes and never
 
 test('12. defect #11: invalid threshold inputs show inline warning and sync back on change/blur', async ({ page }) => {
   const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
+  await routeApiDefaults(page);
   await page.goto(`${baseURL}/kpi-v3.html`);
 
   await page.locator('#th-backlog').fill('0');
@@ -782,6 +786,7 @@ test('12. defect #11: invalid threshold inputs show inline warning and sync back
 test('13. defect #13: kpi page validates run id before fetching and fetches status only once', async ({ page }) => {
   const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
   const requestedPaths: string[] = [];
+  await routeApiDefaults(page);
   await page.route('**/api/v3/coordinator-runs/**', (route) => {
     const pathname = new URL(route.request().url()).pathname;
     requestedPaths.push(pathname);

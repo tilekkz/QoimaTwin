@@ -5,6 +5,7 @@ import {compare,factTemplate,recordFromRun,recordFromSheets,roleOf,wape,FactImpo
 import {readXlsx,writeXlsx,type Sheet} from '../src/adaptive-v3/builder/xlsx';
 
 import {zipSync,unzipSync,strToU8,strFromU8} from 'three/addons/libs/fflate.module.js';
+import {routeApiDefaults} from './api-defaults';
 
 const dir=new URL('./fixtures/coordinator-run/',import.meta.url);
 const kpis=JSON.parse(readFileSync(new URL('backend-kpis.json',dir),'utf8')) as {run_id:string;observation_end_tick:number;change_points:[number,Record<string,number>][]};
@@ -90,6 +91,7 @@ function sheetsOf(rec:ShiftRecord):Sheet[]{
 }
 async function openPage(page:Page){
  const baseURL=(process.env.QOIMA_TEST_BASE_URL||'http://127.0.0.1:4173').replace(/\/$/,'');
+ await routeApiDefaults(page);
  await page.route('**/api/v3/coordinator-runs/**',route=>{
   const rest=new URL(route.request().url()).pathname.replace(/^\/api\/v3\/coordinator-runs\/[^/]+/,'');
   const p=rest===''?'status.json':rest==='/manifest'?'manifest.json':rest==='/checkpoint'?'checkpoint.json':rest.startsWith('/files/')?`files/${rest.slice(7)}.json`:'';

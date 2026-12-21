@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
+import { routeApiDefaults } from './api-defaults';
 
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
 const dirA = new URL('./fixtures/coordinator-run/', import.meta.url);
@@ -157,6 +158,7 @@ test('1. kpi-v3 compare mode exposes #kpi-3d-ab link while keeping #kpi-3d and #
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
 
+  await routeApiDefaults(page);
   await routeFixture(page, RUN_A, dirA);
   await routeFixture(page, RUN_B, dirB);
 
