@@ -69,7 +69,8 @@ const runBId=pageParams.get('runB');
 const isDualRun=!!(runId&&runBId);
 const urlMode=pageParams.get('mode') as Mode;
 let mode:Mode=asMode(urlMode);
-let t=filmBoot.active?filmBoot.startTime_s:isDualRun?0:85,playing=!reduced.matches&&!document.hidden,speed=filmBoot.active?1:4,last=0,raf=0,split=.5,moves:Move[]=[],nowKey='',selectedId:string|null=null;
+let t=filmBoot.active?filmBoot.startTime_s:isDualRun?0:85,playing=filmBoot.capture?false:!reduced.matches&&!document.hidden,speed=filmBoot.active?1:4,last=0,raf=0,split=.5,moves:Move[]=[],nowKey='',selectedId:string|null=null;
+let captureNowMs=0,captureLastCtRefreshMs=-Infinity;
 let slottingMoves:Move[]=[],layoutCandidate:WarehouseLayoutPlan|null=null,layoutEnabled=false,layoutBusy=false,layoutMessage='Готовим планировку…';
 let layoutSourceTexts:WarehouseTexts|undefined,layoutAccess:WarehouseLayoutAccessResult|null=null;
 let currentInventory:TwinInventory|undefined;
@@ -324,6 +325,18 @@ document.addEventListener('keydown',e=>{
 
 /* ---------- camera fly-to ---------- */
 const homeBtn=$<HTMLButtonElement>('#tw-home');let flyRaf=0,flyTarget:{target:XYZ;span:number;dir:XYZ}|null=null;
+type CaptureFly={sc:NonNullable<typeof scene>;from:XYZ;target:XYZ;y0:number;e0:number;y1:number;e1:number;ls:number;le:number;dur:number;startMs:number};
+let captureFly:CaptureFly|null=null;
+function advanceCaptureFly(nowMs:number){
+ if(!captureFly)return;
+ const f=captureFly;
+ if(f.sc!==scene||phase!=='ready'){captureFly=null;flyTarget=null;return;}
+ const k=f.dur?Math.min(1,Math.max(0,(nowMs-f.startMs)/f.dur)):1;
+ const e=k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
+ const yy=f.y0+(f.y1-f.y0)*e,ee=f.e0+(f.e1-f.e0)*e;
+ f.sc.frameAt(f.from.map((v,i)=>v+(f.target[i]-v)*e) as XYZ,Math.exp(f.ls+(f.le-f.ls)*e),[Math.cos(ee)*Math.sin(yy),Math.sin(ee),Math.cos(ee)*Math.cos(yy)]);
+ if(k>=1){captureFly=null;flyTarget=null;}
+}
 /* ---------- minimap ---------- */
 let mini:ReturnType<typeof createMinimap>|undefined,miniKey='',zoneRects=new Map<string,{min:[number,number];max:[number,number]}>();
 /** Redrawn after every scene render, time step and layout change; skipped when nothing it shows has changed. */
@@ -345,6 +358,12 @@ function fly(target:XYZ,span:number,dir?:XYZ){
  // Gentle start and landing; longer trips take a little longer so the speed never spikes.
  const trip=Math.hypot(target[0]-from.target[0],target[2]-from.target[2])/Math.max(span,from.span)+Math.abs(Math.log(span/from.span))+turn,start=performance.now(),dur=reduced.matches?0:Math.min(1500,850+trip*420);
  const ease=(x:number)=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,ls=Math.log(from.span),le=Math.log(span);
+ if(filmBoot.capture){
+  captureFly={sc,from:from.target,target:[...target],y0,e0,y1,e1,ls,le,dur,startMs:captureNowMs};
+  advanceCaptureFly(captureNowMs);
+  homeBtn.dataset.shown=String(Math.abs(span-overview().span)>1||target.some((v,i)=>Math.abs(v-overview().target[i])>1)||(!!dir&&dir!==HOME_DIR));
+  return;
+ }
  const step=(now:number)=>{flyRaf=0;if(reconcileReducedMotion()||scene!==sc||phase!=='ready')return;const k=dur?Math.min(1,(now-start)/dur):1,e=ease(k);const yy=y0+(y1-y0)*e,ee=e0+(e1-e0)*e;sc.frameAt(from.target.map((v,i)=>v+(target[i]-v)*e) as XYZ,Math.exp(ls+(le-ls)*e),[Math.cos(ee)*Math.sin(yy),Math.sin(ee),Math.cos(ee)*Math.cos(yy)]);if(k<1)flyRaf=requestAnimationFrame(step);else flyTarget=null;};
  flyRaf=requestAnimationFrame(step);homeBtn.dataset.shown=String(Math.abs(span-overview().span)>1||target.some((v,i)=>Math.abs(v-overview().target[i])>1)||(!!dir&&dir!==HOME_DIR));
 }
@@ -425,7 +444,9 @@ function seek(next:number,clockAdvance=false){
  const dur=clockDuration();
  t=Math.round(Math.min(dur,Math.max(0,next))*1e6)/1e6;clockOut.textContent=mmss(t);progress.style.width=(dur>0?t/dur*100:0)+'%';
  river.setAttribute('aria-valuemax',String(Math.round(dur)));
- river.setAttribute('aria-valuenow',String(Math.round(t)));twin?.setTime(t);if(sheet==='time')drawRiver();renderShift();renderNow();renderWorkerStatus();drawMini();controlTower?.refresh(!clockAdvance);
+ river.setAttribute('aria-valuenow',String(Math.round(t)));twin?.setTime(t);if(sheet==='time')drawRiver();renderShift();renderNow();renderWorkerStatus();drawMini();
+ if(filmBoot.capture){if(!clockAdvance||captureNowMs-captureLastCtRefreshMs>=250){captureLastCtRefreshMs=captureNowMs;controlTower?.refresh(true);}}
+ else controlTower?.refresh(!clockAdvance);
 }
 let shiftUiSecond=-1;
 let runState:'off'|'loading'|'ready'|'error'=runId?'loading':'off',runError='';
@@ -559,7 +580,7 @@ function renderShift(){
  }
 }
 function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t;seek(t+dt*speed,true);if(!isDualRun)cuesBetween(before,t);if(t>=clockDuration()){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
-function setPlaying(next:boolean){playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=clockDuration())seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
+function setPlaying(next:boolean){if(filmBoot.capture){playing=next;if(!playing)silenceAudio();syncPlay();return;}playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=clockDuration())seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
 play.addEventListener('click',()=>setPlaying(!playing));
 function setSpeed(next:number){
  if(![1,4,8,60].includes(next))return;
@@ -781,7 +802,7 @@ host.addEventListener('pointerleave',hideHint);host.addEventListener('pointerdow
 async function readLocal(path:string,signal:AbortSignal){const r=await fetch(import.meta.env.BASE_URL+path.replace(/^\//,''),{signal,cache:'no-store'});if(!r.ok)throw Error(r.status===404?'В локальном пакете не хватает данных склада V3.':'Данные склада временно недоступны. Повторите загрузку.');return r.text();}
 const pose=(b:BoundCargo):Pose=>({position:[...b.position],yaw:b.yaw_rad,dims:[...b.cargo.dimensions_xyz_m]});
 function clearSelectionState(){selectedId=null;selectedKind='HU';statusKey='';for(const button of $$<HTMLButtonElement>('.tw-moves button'))button.setAttribute('aria-pressed','false');show(sheets.find(s=>s.dataset.sheet==='sel')!,false);$('#tw-selection').replaceChildren();}
-function disposeAll(){film?.dispose();film=undefined;motionReady=false;syncPlay();silenceAudio();nav?.dispose();nav=undefined;mini=undefined;miniKey='';cancelAnimationFrame(raf);raf=0;cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;clearTimeout(switchTimer);switchTimer=0;host.classList.remove('is-switching');twin?.dispose();twin=undefined;scene?.dispose();scene=undefined;bundle=undefined;currentInventory=undefined;slottingBindingsB=[];moves=[];slottingMoves=[];layoutCandidate=null;layoutSourceTexts=undefined;layoutAccess=null;layoutEnabled=false;layoutBusy=false;nowKey='';clearSelectionState();endPresent();}
+function disposeAll(){film?.dispose();film=undefined;motionReady=false;syncPlay();silenceAudio();nav?.dispose();nav=undefined;mini=undefined;miniKey='';cancelAnimationFrame(raf);raf=0;cancelAnimationFrame(flyRaf);flyRaf=0;captureFly=null;flyTarget=null;clearTimeout(switchTimer);switchTimer=0;host.classList.remove('is-switching');twin?.dispose();twin=undefined;scene?.dispose();scene=undefined;bundle=undefined;currentInventory=undefined;slottingBindingsB=[];moves=[];slottingMoves=[];layoutCandidate=null;layoutSourceTexts=undefined;layoutAccess=null;layoutEnabled=false;layoutBusy=false;nowKey='';clearSelectionState();endPresent();}
 async function load(){
  const token=++serial;controller?.abort();controller=new AbortController();const owned=controller;disposeAll();
  if(!webglAvailable()){showNoGl();return;}
@@ -791,7 +812,7 @@ async function load(){
   const keys=Object.keys(WAREHOUSE_BASE_FILES) as (keyof WarehouseTexts)[],values=await Promise.all(keys.map(k=>readLocal(WAREHOUSE_BASE_FILES[k],owned.signal)));
   const sourceTexts=Object.fromEntries(keys.map((k,i)=>[k,values[i]])) as WarehouseTexts;
   const data=await adaptWarehouseV3(sourceTexts);if(token!==serial)return;
-  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(filmBoot.active&&filmBoot.initialBeat<2)tw.setFilmFullBleed(true);if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
+  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(filmBoot.capture)tw.setFilmCaptureMode(true);if(filmBoot.active&&filmBoot.initialBeat<2)tw.setFilmFullBleed(true);if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
   // The A/B labels stand by their warehouse: a click takes you to that one, to look at it on its own.
   tw.onLabel(v=>{const o=tw.offsetOf(v);fly([OVERVIEW.target[0],OVERVIEW.target[1],OVERVIEW.target[2]+o[2]],mode==='side'?150:OVERVIEW.span);});
   let world:Scene|undefined;
@@ -810,7 +831,7 @@ async function load(){
    tw.setMoves(moves,id=>select(id,'HU'));
   }
   {const entries=indexBundle(data);searchIndex=buildIndex(entries);hintMap=new Map(entries.filter(e=>e.kind==='actor'||e.kind==='HU').map(e=>[e.id,e]));}
-  nav=createNavigation({host,wheelAlso:[layer],scene:sc,ground:tw.ground,reduced:()=>reduced.matches,onTap:tapAt,onInput:()=>{cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;hideHint();},onMove:homeShown});
+  nav=createNavigation({host,wheelAlso:[layer],scene:sc,ground:tw.ground,reduced:()=>reduced.matches,onTap:tapAt,onInput:()=>{cancelAnimationFrame(flyRaf);flyRaf=0;captureFly=null;flyTarget=null;hideHint();},onMove:homeShown});
   type Z={zone_id:string;floor_bounds_xz_m:{min:[number,number];max:[number,number]}};
   // Aisles (CLEAR_*) are not places to go to; the plan lists the working zones only.
   mini=createMinimap($<HTMLCanvasElement>('#tw-mini'),$('#tw-mini-cap'),{size:[144,72],shiftZ:SIDE_SHIFT[2],
@@ -856,8 +877,11 @@ async function load(){
     getModules:()=>data.layout.modules,
     getConveyorCenter:()=>conveyorCenter,
     setSheet,setPop,setSearch,setPlan,select,endPresent,seek,setSpeed,setPlaying,isPlaying:()=>playing,fly,
-    stopCamera:()=>{nav?.stop();cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;},
+    stopCamera:()=>{nav?.stop();cancelAnimationFrame(flyRaf);flyRaf=0;captureFly=null;flyTarget=null;},
     overview,layoutPanels,isReducedMotion:()=>reduced.matches,isReady:()=>phase==='ready'&&motionReady,
+    getTime:()=>t,
+    setCaptureClockMs:(nowMs:number)=>{captureNowMs=nowMs;},
+    advanceFly:advanceCaptureFly,
    },filmBoot);
   }else{
    // Start page link «Режим защиты» opens straight into the walk-through.
@@ -879,7 +903,7 @@ async function load(){
 }
 retry.addEventListener('click',()=>void load());
 host.addEventListener('webglcontextlost',e=>{e.preventDefault();if(phase!=='ready')return;disposeAll();setPhase('error','Графика браузера перезапустилась. Откройте склад заново.');},true);
-function finishCameraMotion(){nav?.finish();cancelAnimationFrame(flyRaf);flyRaf=0;if(flyTarget&&scene)scene.frameAt(flyTarget.target,flyTarget.span,flyTarget.dir);flyTarget=null;}
+function finishCameraMotion(){nav?.finish();cancelAnimationFrame(flyRaf);flyRaf=0;captureFly=null;if(flyTarget&&scene)scene.frameAt(flyTarget.target,flyTarget.span,flyTarget.dir);flyTarget=null;}
 /** Rendering can observe the new matches value before its change event is delivered.
  * Reconcile at motion boundaries too; an explicit play under an unchanged preference stays explicit. */
 function reconcileReducedMotion(){
@@ -892,7 +916,7 @@ reduced.addEventListener('change',reconcileReducedMotion);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){silenceAudio();setPlaying(false);finishCameraMotion();}else syncSound();});
 window.addEventListener('pagehide',()=>{serial++;controller?.abort();silenceAudio(true);setPlaying(false);disposeAll();setPhase('disposed','Просмотр остановлен.');});
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
-Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,film:film?.snapshot()??null,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,film:film?.snapshot()??null,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0||captureFly!==null,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
 function focusControlZone(zoneId:string,v:Variant){
  if(!twin||phase!=='ready')return;
  const f=twin.zoneFocus(zoneId,v);if(f){fly(f.target,f.span);return;}

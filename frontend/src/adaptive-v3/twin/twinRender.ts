@@ -66,6 +66,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  const robotsListeners=new Set<()=>void>();
  let filmCam:THREE.PerspectiveCamera|null=null,filmFullBleed=false,filmRingPos:XYZ|null=null,filmRingAlpha=0;
  let filmMode=false,filmLook:FilmLookHandle|null=null,filmTarget:XYZ=[72,1.5,36],filmShadowSpan=22,filmEffectWeight=1;
+ let filmCaptureMode=false,filmVirtualNowMs:number|null=null,captureDrawing=false;
  const FILM_FRAME_CAP=120,filmFrameTimes=new Float64Array(FILM_FRAME_CAP);
  let filmFrameIdx=0,filmFrameCount=0,filmLastDrawAt=0;
  function recordFilmFrame(now:number){if(!filmMode)return;if(filmLastDrawAt>0){const dt=now-filmLastDrawAt;if(dt>0&&dt<500){filmFrameTimes[filmFrameIdx]=dt;filmFrameIdx=(filmFrameIdx+1)%FILM_FRAME_CAP;if(filmFrameCount<FILM_FRAME_CAP)filmFrameCount++;}}filmLastDrawAt=now;}
@@ -363,7 +364,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   filmRing.visible=variant==='A'&&!!filmRingPos&&filmRingAlpha>.005;
   if(filmRing.visible&&filmRingPos){
    filmRing.position.set(filmRingPos[0],.08,filmRingPos[2]);
-   const pulse=reducedMotion()?1:1+.045*Math.sin(performance.now()*.0032);
+   const pulse=reducedMotion()?1:1+.045*Math.sin((filmVirtualNowMs??performance.now())*.0032);
    filmRingOuter.scale.setScalar(pulse);
    filmRingInnerMat.opacity=.9*filmRingAlpha;
    filmRingOuterMat.opacity=.32*filmRingAlpha;
@@ -420,7 +421,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    const r=shown[i],q=r&&at.get(r.actor_id);
    if(!r||!q){b.hidden=true;delete b.dataset.actor;return;}
    const key=`${r.actor_id}:${r.bubble}`;
-   if(b.dataset.key!==key){b.dataset.key=key;b.dataset.b=r.bubble;b.innerHTML=`<span class="tw-bubble-in">${BUBBLE_ICON[r.bubble]}</span>`;if(effects!=='off'&&!reducedMotion())b.animate([{opacity:0,scale:.4},{opacity:1,scale:1}],{duration:400,easing:'cubic-bezier(.16,1,.3,1)'});}
+   if(b.dataset.key!==key){b.dataset.key=key;b.dataset.b=r.bubble;b.innerHTML=`<span class="tw-bubble-in">${BUBBLE_ICON[r.bubble]}</span>`;if(effects!=='off'&&!reducedMotion()){const anim=b.animate([{opacity:0,scale:.4},{opacity:1,scale:1}],{duration:400,easing:'cubic-bezier(.16,1,.3,1)'});if(filmCaptureMode)anim.pause();}}
    b.dataset.actor=r.actor_id;b.setAttribute('aria-label',`${r.actor_id}: ${r.text}`);b.title=`${r.actor_id} · ${r.text}`;
    b.hidden=false;b.classList.toggle('is-selected',r.actor_id===selectedActor);b.style.translate=`${q.x}px ${q.y}px`;
   });
@@ -478,9 +479,10 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  let lensRender:(()=>void)|undefined;
  let lastDrawFrame=-1,deferredDraw=0;
  function draw(){
+  if(filmCaptureMode&&!captureDrawing)return;
   if(!ctx||!ready||!warmed||disposed)return;
-  const frame=Number(document.timeline.currentTime??performance.now());
-  if(frame===lastDrawFrame){if(!deferredDraw)deferredDraw=requestAnimationFrame(()=>{deferredDraw=0;if(Number(document.timeline.currentTime??performance.now())!==lastDrawFrame)draw();});return;}
+  const frame=filmCaptureMode?(filmVirtualNowMs??0):Number(document.timeline.currentTime??performance.now());
+  if(!filmCaptureMode&&frame===lastDrawFrame){if(!deferredDraw)deferredDraw=requestAnimationFrame(()=>{deferredDraw=0;if(Number(document.timeline.currentTime??performance.now())!==lastDrawFrame)draw();});return;}
   lastDrawFrame=frame;const {renderer,scene,camera}=ctx,[W,H]=canvasSize(renderer.domElement);if(!W||!H)return;
   if(filmCam){
    const t0=performance.now();recordFilmFrame(t0);
@@ -527,8 +529,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   const base=[camera.left,camera.right,camera.top,camera.bottom] as const,span=base[1]-base[0],list=passes(W,H);
   renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);renderer.setClearColor(GAP);renderer.clear();renderer.setScissorTest(true);
   for(const v of ['A','B'] as Variant[])layers[v].hidden=!list.some(p=>p.variant===v);
-  if(lastQuat.angleTo(camera.quaternion)>1e-6){lastQuat.copy(camera.quaternion);rotatedAt=performance.now();}
-  const rotating=performance.now()-rotatedAt<ROTATING_HOLD_MS;
+  if(!filmCaptureMode&&lastQuat.angleTo(camera.quaternion)>1e-6){lastQuat.copy(camera.quaternion);rotatedAt=performance.now();}
+  const rotating=!filmCaptureMode&&performance.now()-rotatedAt<ROTATING_HOLD_MS;
   if(rotating){clearTimeout(sharpenTimer);sharpenTimer=window.setTimeout(()=>{sharpenTimer=0;draw();},ROTATING_HOLD_MS+20);}
   const t0=performance.now();if(filmMode){recordFilmFrame(t0);ensureFilmLook();filmLook?.prepareOrtho();}
   const pr=renderer.getPixelRatio()*(rotating?ROTATING_SCALE:1),view=`${version}|${camera.position.toArray()}|${camera.quaternion.toArray()}|${camera.zoom}|${span}`;
@@ -544,9 +546,9 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    const usable=!!m&&m.ox>-.002&&m.oy>-.002&&m.ox+m.kx<1.002&&m.oy+m.ky<1.002;
    return {p,c,base,key,hw,hh,os,stale:c.key!==key,usable};
   });
-  const camKey=`${camera.position.toArray()}|${camera.quaternion.toArray()}|${camera.zoom}|${span}`,now=performance.now();if(camKey!==lastCam){lastCam=camKey;camMovedAt=now;}const moving=now-camMovedAt<120;
+  const camKey=`${camera.position.toArray()}|${camera.quaternion.toArray()}|${camera.zoom}|${span}`,now=filmCaptureMode?(filmVirtualNowMs??0):performance.now();if(camKey!==lastCam){lastCam=camKey;camMovedAt=now;}const moving=now-camMovedAt<120;
   const oldest=plan.filter(x=>x.stale&&x.usable&&(!moving||now-x.c.at>=MOVING_REFRESH_MS)).sort((a,b)=>a.c.at-b.c.at)[0];
-  const renderNow=new Set(plan.filter(x=>x.stale&&(!x.usable||(x===oldest&&!renderedThisFrame))));
+  const renderNow=new Set(filmCaptureMode?plan.filter(x=>x.stale):plan.filter(x=>x.stale&&(!x.usable||(x===oldest&&!renderedThisFrame))));
   try{
    for(const x of plan){
     const {p,c,base,key,hw,hh,os}=x;
@@ -561,8 +563,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
      // The first scene render of this draw already updated world matrices; later passes only swap instance data.
      if(rendered)scene.matrixWorldAutoUpdate=false;
      try{renderer.render(scene,camera);}finally{scene.matrixWorldAutoUpdate=true;renderer.setRenderTarget(null);}
-     calls+=renderer.info.render.calls;tris+=renderer.info.render.triangles;rendered++;markRendered();
-     Object.assign(c,{key,base,hw:hw*os[0],hh:hh*os[1],at:performance.now()});c.pos.copy(camera.position);c.quat.copy(camera.quaternion);
+     calls+=renderer.info.render.calls;tris+=renderer.info.render.triangles;rendered++;if(!filmCaptureMode)markRendered();
+     Object.assign(c,{key,base,hw:hw*os[0],hh:hh*os[1],at:filmCaptureMode?(filmVirtualNowMs??0):performance.now()});c.pos.copy(camera.position);c.quat.copy(camera.quaternion);
     }
     setCamera(camera,span*(p.zoom??1),p.vp);motion?.setView(camera);
     // Map this view into the cached image: exact crop when the camera is unchanged, shifted/scaled while it moves.
@@ -578,7 +580,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
     camera.position.add(shifted);camera.updateMatrixWorld();shifted=NO_SHIFT;
    }
    // Something is still shown from an older camera: finish it on the next frame even if nothing else asks.
-   if(reprojected&&!pending)pending=requestAnimationFrame(()=>{pending=0;draw();});
+   if(!filmCaptureMode&&reprojected&&!pending)pending=requestAnimationFrame(()=>{pending=0;draw();});
   }finally{if(shifted!==NO_SHIFT){camera.position.add(shifted);camera.updateMatrixWorld();}blitMat.depthFunc=THREE.AlwaysDepth;scene.matrixWorldAutoUpdate=true;renderer.autoClear=true;renderer.setRenderTarget(null);[camera.left,camera.right,camera.top,camera.bottom]=base;camera.updateProjectionMatrix();apply('A',false);renderer.setScissorTest(false);renderer.setViewport(0,0,W,H);}
   lensRender?.();
   totals.draws++;totals.scene_renders+=rendered;totals.reprojected+=reprojected;
@@ -652,7 +654,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   }finally{[camera.left,camera.right,camera.top,camera.bottom]=base;camera.updateProjectionMatrix();apply('A');if(!layout)for(const h of hu)h.mesh.computeBoundingSphere();}
  }
  return {
-  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready&&warmed)draw();else if(!ready)renderer.render(scene,camera);},
+  renderPass(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.OrthographicCamera){ctx={renderer,scene,camera};version++;if(scene.background!==sky)scene.background=sky;if(ready&&warmed){if(!filmCaptureMode)draw();}else if(!ready)renderer.render(scene,camera);},
   capture(variant:Variant){if(ctx)capture(variant,ctx.scene);},
   setReady(){
    // Workers stand at their posts in this episode: read head points once and assign each to the zone under it.
@@ -664,7 +666,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    // frame: compileAsync waits off the main thread, the plain scene keeps rendering meanwhile.
    ready=true;if(!ctx){warmed=true;return;}
    // The scene is drawn into cached images, the cached images, motion and labels onto the canvas.
-   const r=ctx.renderer,go=()=>{if(disposed||warmed)return;warmed=true;version++;draw();};
+   const r=ctx.renderer,go=()=>{if(disposed||warmed)return;warmed=true;version++;if(!filmCaptureMode)draw();};
    const linking=[warm(r,ctx.scene,ctx.camera,warmTarget),warm(r,blitScene,ctx.camera,null),warm(r,overlay,ctx.camera,null)].filter(p=>p);
    if(linking.length)Promise.all(linking).then(go);else go();},
   workers:variantWorkers,
@@ -718,6 +720,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   /** Marks a picked object that is neither a moved unit nor a worker, per copy (null clears). */
   setFocus(f:Partial<Record<Variant,Pose>>|null){focus=f;draw();},
   setFilmMode(on:boolean,config?:Partial<FilmLookConfig>){if(on===filmMode&&!config)return;filmMode=on;filmFrameIdx=0;filmFrameCount=0;filmLastDrawAt=0;if(on){if(ctx){if(!filmLook)filmLook=createFilmLook(ctx.renderer,ctx.scene,bundle,config);else if(config)filmLook.setConfig(config);}motion?.setFilmShadows(true);motion?.setFilmContacts(true);}else{filmLook?.dispose();filmLook=null;motion?.setFilmShadows(false);motion?.setFilmContacts(false);}version++;draw();},
+  setFilmCaptureMode(on:boolean){filmCaptureMode=on;if(on){clearTimeout(sharpenTimer);sharpenTimer=0;cancelAnimationFrame(pending);pending=0;cancelAnimationFrame(deferredDraw);deferredDraw=0;cancelAnimationFrame(frameReset);frameReset=0;renderedThisFrame=false;lastDrawFrame=-1;}},
+  renderCaptureFrame(virtualNowMs:number){if(!ctx||!ready||!warmed||disposed)return;filmVirtualNowMs=virtualNowMs;captureDrawing=true;try{lastDrawFrame=-1;draw();ctx.renderer.getContext().flush();}finally{captureDrawing=false;}},
   setFilmLookConfig(config:Partial<FilmLookConfig>){filmLook?.setConfig(config);version++;draw();},
   filmEffectsState:()=>filmMode&&filmLook?filmLook.effectsState(!!filmCam):null,
   filmFrameStats:()=>filmMode?filmFrameStats():null,

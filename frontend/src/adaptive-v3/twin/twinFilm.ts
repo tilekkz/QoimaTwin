@@ -61,6 +61,7 @@ const BEAT0_DURATION_MS=5000;
 const TITLE_DURATION_MS=2000;
 const BEAT1_DURATION_MS=2500;
 const BEAT2_REVEAL_MS=1200;
+const BEAT2_CAPTURE_MS=2000;
 
 const HERO_FOV_DEG=35;
 const BLEND_END_FOV_DEG=2;
@@ -109,6 +110,8 @@ export type FilmContext={
   setFilmCamera(cam:THREE.PerspectiveCamera|null,target?:XYZ,shadowSpan?:number,effectWeight?:number):void;
   setFilmFullBleed(on:boolean):void;
   setFilmRing(pos:XYZ|null,alpha?:number):void;
+  setFilmCaptureMode?(on:boolean):void;
+  renderCaptureFrame?(virtualNowMs:number):void;
   filmEffectsState():FilmLookEffectsState|null;
   filmFrameStats():{count:number;avg:number;p95:number}|null;
   setHeroVehicle(id:string|null,v?:Variant):void;
@@ -133,7 +136,7 @@ export type FilmContext={
  setPlan(open:boolean):void;
  select(id:string|null):void;
  endPresent():void;
- seek(next:number):void;
+ seek(next:number,clockAdvance?:boolean):void;
  setSpeed(next:number):void;
  setPlaying(next:boolean):void;
  isPlaying():boolean;
@@ -143,6 +146,9 @@ export type FilmContext={
  layoutPanels():void;
  isReducedMotion():boolean;
  isReady():boolean;
+ getTime?():number;
+ setCaptureClockMs?(nowMs:number):void;
+ advanceFly?(nowMs:number):void;
 };
 
 export type FilmBoot={
@@ -150,6 +156,31 @@ export type FilmBoot={
  readonly initialBeat:number;
  readonly hasExplicitBeat:boolean;
  readonly startTime_s:number;
+ readonly capture:boolean;
+ readonly captureFps:number;
+ readonly captureFrom:number;
+ readonly captureTo:number;
+ readonly captureHoldS:number;
+};
+
+export type CaptureStepResult={
+ done:boolean;
+ frame:number;
+ totalFrames:number;
+ beat:number;
+ t:number;
+ virtualTimeMs:number;
+};
+
+export type FilmCaptureApi={
+ step():Promise<CaptureStepResult>;
+ done():boolean;
+ readonly totalFrames:number;
+ readonly fps:number;
+ readonly from:number;
+ readonly to:number;
+ readonly hold:number;
+ frame():number;
 };
 
 export type FilmHandle={
@@ -188,6 +219,33 @@ type RunHeroChoice={
 
 const clampBeat=(n:number)=>Math.max(0,Math.min(FILM_BEAT_COUNT-1,Math.trunc(n)));
 const easeInOutCubic=(x:number)=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+function cubicBezier(x1:number,y1:number,x2:number,y2:number):(x:number)=>number{
+ const cx=3*x1,bx=3*(x2-x1)-cx,ax=1-cx-bx;
+ const cy=3*y1,by=3*(y2-y1)-cy,ay=1-cy-by;
+ const sampleX=(t:number)=>((ax*t+bx)*t+cx)*t;
+ const sampleY=(t:number)=>((ay*t+by)*t+cy)*t;
+ const slopeX=(t:number)=>(3*ax*t+2*bx)*t+cx;
+ return (x:number)=>{
+  if(x<=0)return 0;
+  if(x>=1)return 1;
+  let t=x;
+  for(let i=0;i<6;i++){
+   const err=sampleX(t)-x,d=slopeX(t);
+   if(Math.abs(err)<1e-6||Math.abs(d)<1e-6)break;
+   t-=err/d;
+  }
+  if(t<0||t>1||Math.abs(sampleX(t)-x)>1e-4){
+   let lo=0,hi=1;t=x;
+   for(let i=0;i<12;i++){
+    if(sampleX(t)<x)lo=t;else hi=t;
+    t=(lo+hi)/2;
+   }
+  }
+  return Math.max(0,Math.min(1,sampleY(t)));
+ };
+}
+const easeOutCss=cubicBezier(0.4,0,0.6,1);
+const easeSpringCss=cubicBezier(0.16,1,0.3,1);
 const yawElev=(d:XYZ)=>{
  const len=Math.hypot(d[0],d[1],d[2])||1;
  return [Math.atan2(d[0],d[2]),Math.asin(Math.max(-1,Math.min(1,d[1]/len)))] as const;
@@ -302,19 +360,34 @@ export function pickRunHeroActor(tl:CoordinatorTimeline|null):RunHeroChoice|null
 /** Called synchronously before 3D load so ?film=1&beat=0 never flashes UI on first paint. */
 export function readFilmBoot(app:HTMLElement):FilmBoot{
  const q=new URL(location.href).searchParams;
- if(q.get('film')!=='1')return {active:false,initialBeat:0,hasExplicitBeat:false,startTime_s:FILM_START_TIME_S};
+ if(q.get('film')!=='1')return {active:false,initialBeat:0,hasExplicitBeat:false,startTime_s:FILM_START_TIME_S,capture:false,captureFps:60,captureFrom:0,captureTo:FILM_BEAT_COUNT-1,captureHoldS:4};
+ const capture=q.get('capture')==='1';
+ const rawFps=Number(q.get('fps'));
+ const captureFps=Number.isFinite(rawFps)&&rawFps>0?Math.max(1,Math.min(240,rawFps)):60;
+ const rawHold=Number(q.get('hold'));
+ const captureHoldS=q.get('hold')!==null&&q.get('hold')!.trim()!==''&&Number.isFinite(rawHold)&&rawHold>=0?rawHold:4;
  const raw=q.get('beat');
  const hasExplicitBeat=raw!==null&&raw.trim()!==''&&Number.isFinite(Number(raw));
- const initialBeat=hasExplicitBeat?clampBeat(Number(raw)):0;
+ const rawFrom=q.get('from');
+ const hasFrom=capture&&rawFrom!==null&&rawFrom.trim()!==''&&Number.isFinite(Number(rawFrom));
+ const captureFrom=hasFrom?clampBeat(Number(rawFrom)):(hasExplicitBeat?clampBeat(Number(raw)):0);
+ const rawTo=q.get('to');
+ const hasTo=capture&&rawTo!==null&&rawTo.trim()!==''&&Number.isFinite(Number(rawTo));
+ const captureTo=hasTo?Math.max(captureFrom,clampBeat(Number(rawTo))):FILM_BEAT_COUNT-1;
+ const initialBeat=capture?captureFrom:(hasExplicitBeat?clampBeat(Number(raw)):0);
  const ui=initialBeat<2||initialBeat===OUTRO_BEAT?'hidden':'visible';
  app.dataset.film='1';
  document.body.dataset.film='1';
+ if(capture){
+  app.dataset.filmCapture='1';
+  document.body.dataset.filmCapture='1';
+ }
  app.dataset.filmBeat=String(initialBeat);
  app.dataset.filmUi=ui;
  document.body.dataset.filmUi=ui;
  app.dataset.filmInstant='true';
  document.body.dataset.filmInstant='true';
- return {active:true,initialBeat,hasExplicitBeat,startTime_s:startTimeForBeat(initialBeat,hasExplicitBeat)};
+ return {active:true,initialBeat,hasExplicitBeat:hasExplicitBeat||hasFrom,startTime_s:startTimeForBeat(initialBeat,hasExplicitBeat||hasFrom),capture,captureFps,captureFrom,captureTo,captureHoldS};
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag:K,cls?:string,text?:string):HTMLElementTagNameMap[K]{
@@ -338,8 +411,30 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   :boot.startTime_s;
 
  let beat=boot.initialBeat;
+ const captureMode=boot.capture;
+ const captureFps=boot.captureFps;
+ const captureFrameDtMs=1000/captureFps;
+ const captureFrameDtS=1/captureFps;
+ const captureFrom=boot.captureFrom;
+ const captureTo=boot.captureTo;
+ const captureHoldS=boot.captureHoldS;
+ const captureBeatDurationMs=(b:number)=>b===0?BEAT0_DURATION_MS:b===1?BEAT1_DURATION_MS:b===2?BEAT2_CAPTURE_MS:Math.round(captureHoldS*1000);
+ const captureBeatFrames=(b:number)=>Math.max(1,Math.round(captureBeatDurationMs(b)/captureFrameDtMs));
+ let totalFrames=0;
+ if(captureMode){for(let b=captureFrom;b<=captureTo;b++)totalFrames+=captureBeatFrames(b);}
+ let virtualNowMs=0;
+ let captureFrameIdx=0;
+ let captureBeatFrame=0;
+ let captureSimFrame=0;
+ let uiTrans:{to:boolean;startMs:number}|null=null;
+ let titleTrans:{to:boolean;startMs:number}|null=null;
+ let outroTrans:{startMs:number}|null=null;
+ const styledCaptureEls=new Set<HTMLElement>();
+ const animStarts=new WeakMap<Animation,number>();
+ const clockNow=()=>captureMode?virtualNowMs:performance.now();
+
  let uiVisible=boot.initialBeat>=2&&boot.initialBeat<OUTRO_BEAT;
- let autoplay=!boot.hasExplicitBeat&&boot.initialBeat===0;
+ let autoplay=captureMode||(!boot.hasExplicitBeat&&boot.initialBeat===0);
  let usingPerspective=false;
  let titleVisible=false;
  let disposed=false;
@@ -381,9 +476,176 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   if(beatTimer){clearTimeout(beatTimer);beatTimer=0;}
  }
 
- function setTitleVisible(visible:boolean){
+ function setTitleVisible(visible:boolean,instant=false){
   titleVisible=visible;
+  if(captureMode&&!instant){
+   titleTrans={to:visible,startMs:virtualNowMs};
+   ctx.app.dataset.filmTitle='visible';
+   return;
+  }
+  if(captureMode){
+   titleTrans=null;
+   titleEl.style.opacity='';
+   titleEl.style.transform='';
+   titleEl.style.visibility='';
+  }
   ctx.app.dataset.filmTitle=visible?'visible':'hidden';
+ }
+
+ function clearCaptureInline(el:HTMLElement){
+  el.style.opacity='';
+  el.style.transform='';
+  el.style.visibility='';
+  el.style.pointerEvents='';
+  styledCaptureEls.delete(el);
+ }
+
+ function clearAllCaptureUiInline(){
+  for(const el of [...styledCaptureEls])clearCaptureInline(el);
+ }
+
+ function captureUiTargets():{el:HTMLElement;delay:number;opDur:number;trDur:number;offset:[number,number];baseX:string}[]{
+  const list:{el:HTMLElement;delay:number;opDur:number;trDur:number;offset:[number,number];baseX:string}[]=[];
+  const add=(sel:string,delay:number,opDur:number,trDur:number,offset:[number,number],baseX='0px',guard?:(e:HTMLElement)=>boolean)=>{
+   for(const e of document.querySelectorAll<HTMLElement>(sel)){
+    if(e.hidden)continue;
+    if(guard&&!guard(e))continue;
+    list.push({el:e,delay,opDur,trDur,offset,baseX});
+   }
+  };
+  const ctOpen=ctx.app.dataset.controlTower==='open';
+  const rightOpen=ctx.app.dataset.right==='true';
+  add('header.qs-bar,.tw-tl,.tw-tr',0,540,620,[0,-22]);
+  add('.tw-motion-nav',0,540,620,[0,-22],'-50%');
+  add('.warehouse-magnifier-toggle',0,540,620,[0,-22],'0px',()=>!rightOpen);
+  add('#tw-ct',120,560,640,[-32,0],'0px',e=>e.dataset.open==='true');
+  add('#tw-shift,#tw-mini-box',120,560,640,[-32,0],'0px',()=>!ctOpen);
+  add('.tw-sheet-left',120,560,640,[-32,0],'0px',e=>e.dataset.open==='true');
+  add('.tw-sheet-right',240,560,640,[32,0],'0px',e=>e.dataset.open==='true');
+  add('.tw-dock',360,540,620,[0,28]);
+  add('#tw-layer',480,580,0,[0,0]);
+  return list;
+ }
+
+ function updateCaptureTransitions(nowMs:number){
+  if(!captureMode)return;
+  if(uiTrans){
+   const elapsed=Math.max(0,nowMs-uiTrans.startMs);
+   const targets=captureUiTargets();
+   if(uiTrans.to){
+    ctx.app.dataset.filmUi='visible';
+    document.body.dataset.filmUi='visible';
+    let anyActive=false;
+    for(const item of targets){
+     const local=elapsed-item.delay;
+     const opEnd=item.opDur;
+     const trEnd=item.trDur;
+     if(local>=Math.max(opEnd,trEnd)){
+      clearCaptureInline(item.el);
+      continue;
+     }
+     anyActive=true;
+     const opU=local<=0?0:easeOutCss(Math.min(1,local/opEnd));
+     const trU=trEnd<=0?1:local<=0?0:easeSpringCss(Math.min(1,local/trEnd));
+     item.el.style.opacity=opU.toFixed(4);
+     item.el.style.visibility=opU>0.001?'visible':'hidden';
+     if(trEnd>0){
+      const tx=item.offset[0]*(1-trU);
+      const ty=item.offset[1]*(1-trU);
+      item.el.style.transform=item.baseX==='0px'
+       ?`translate(${tx.toFixed(2)}px,${ty.toFixed(2)}px)`
+       :`translate(calc(${item.baseX} + ${tx.toFixed(2)}px),${ty.toFixed(2)}px)`;
+     }
+     styledCaptureEls.add(item.el);
+    }
+    if(!anyActive){clearAllCaptureUiInline();uiTrans=null;}
+   }else{
+    const opU=easeOutCss(Math.min(1,elapsed/180));
+    const trU=easeOutCss(Math.min(1,elapsed/200));
+    if(elapsed>=200){
+     clearAllCaptureUiInline();
+     ctx.app.dataset.filmUi='hidden';
+     document.body.dataset.filmUi='hidden';
+     uiTrans=null;
+    }else{
+     ctx.app.dataset.filmUi='visible';
+     document.body.dataset.filmUi='visible';
+     for(const item of targets){
+      item.el.style.opacity=(1-opU).toFixed(4);
+      item.el.style.pointerEvents='none';
+      if(item.trDur>0){
+       const tx=item.offset[0]*trU;
+       const ty=item.offset[1]*trU;
+       item.el.style.transform=item.baseX==='0px'
+        ?`translate(${tx.toFixed(2)}px,${ty.toFixed(2)}px)`
+        :`translate(calc(${item.baseX} + ${tx.toFixed(2)}px),${ty.toFixed(2)}px)`;
+      }
+      styledCaptureEls.add(item.el);
+     }
+    }
+   }
+  }
+  if(titleTrans){
+   const elapsed=Math.max(0,nowMs-titleTrans.startMs);
+   if(titleTrans.to){
+    const opU=easeOutCss(Math.min(1,elapsed/420));
+    const trU=easeSpringCss(Math.min(1,elapsed/520));
+    if(elapsed>=520){
+     titleEl.style.opacity='';
+     titleEl.style.transform='';
+     titleEl.style.visibility='';
+     ctx.app.dataset.filmTitle='visible';
+     titleTrans=null;
+    }else{
+     ctx.app.dataset.filmTitle='visible';
+     titleEl.style.opacity=opU.toFixed(4);
+     titleEl.style.visibility='visible';
+     titleEl.style.transform=`translateY(${((1-trU)*8).toFixed(2)}px)`;
+    }
+   }else{
+    const opU=easeOutCss(Math.min(1,elapsed/520));
+    const trU=easeSpringCss(Math.min(1,elapsed/560));
+    if(elapsed>=560){
+     titleEl.style.opacity='';
+     titleEl.style.transform='';
+     titleEl.style.visibility='';
+     ctx.app.dataset.filmTitle='hidden';
+     titleTrans=null;
+    }else{
+     ctx.app.dataset.filmTitle='visible';
+     titleEl.style.opacity=(1-opU).toFixed(4);
+     titleEl.style.visibility='visible';
+     titleEl.style.transform=`translateY(${(trU*8).toFixed(2)}px)`;
+    }
+   }
+  }
+  if(outroTrans){
+   const elapsed=Math.max(0,nowMs-outroTrans.startMs);
+   if(elapsed>=580){
+    outroEl.style.opacity='';
+    outroEl.style.visibility='';
+    outroCard.style.transform='';
+    outroTrans=null;
+   }else{
+    const opU=easeOutCss(Math.min(1,elapsed/520));
+    const trU=easeSpringCss(Math.min(1,elapsed/580));
+    outroEl.style.opacity=opU.toFixed(4);
+    outroEl.style.visibility=opU>0.001?'visible':'hidden';
+    outroCard.style.transform=`translateY(${((1-trU)*12).toFixed(2)}px) scale(${(0.985+0.015*trU).toFixed(4)})`;
+   }
+  }
+ }
+
+ function syncCaptureAnimations(nowMs:number){
+  if(!captureMode||typeof document.getAnimations!=='function')return;
+  for(const anim of document.documentElement.getAnimations({subtree:true})){
+   if(anim.playState==='finished'||anim.playState==='idle')continue;
+   const eff=anim.effect as KeyframeEffect|null;
+   if(eff?.target instanceof Element&&eff.target.classList.contains('tw-spinner'))continue;
+   if(!animStarts.has(anim))animStarts.set(anim,nowMs);
+   anim.pause();
+   anim.currentTime=Math.max(0,nowMs-animStarts.get(anim)!);
+  }
  }
 
  function setInstant(on:boolean){
@@ -397,8 +659,27 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  }
 
  function applyUiState(visible:boolean,instant=false){
+  const prev=uiVisible;
   uiVisible=visible;
   const val=visible?'visible':'hidden';
+  if(captureMode){
+   setInstant(instant);
+   if(instant||prev===visible){
+    uiTrans=null;
+    clearAllCaptureUiInline();
+    ctx.app.dataset.filmUi=val;
+    document.body.dataset.filmUi=val;
+   }else{
+    uiTrans={to:visible,startMs:virtualNowMs};
+    if(visible){
+     ctx.app.dataset.filmUi='visible';
+     document.body.dataset.filmUi='visible';
+    }
+   }
+   ctx.twin.setFilmFullBleed(!visible);
+   ctx.layoutPanels();
+   return;
+  }
   if(instant)setInstant(true);
   ctx.app.dataset.filmUi=val;
   document.body.dataset.filmUi=val;
@@ -855,12 +1136,18 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   if(disposed)return;
   const next=clampBeat(nextRaw);
   const instant=!!options?.instant;
-  if(!options?.fromAutoplay)autoplay=false;
+  if(!options?.fromAutoplay&&!captureMode)autoplay=false;
   clearTimers();
   beat=next;
-  beatStartedAt=performance.now();
+  beatStartedAt=clockNow();
   ctx.app.dataset.filmBeat=String(beat);
   delete ctx.app.dataset.filmFocus;
+  if(captureMode){
+   outroTrans=null;
+   outroEl.style.opacity='';
+   outroEl.style.visibility='';
+   outroCard.style.transform='';
+  }
 
   ctx.endPresent();
   ctx.setPop(null);
@@ -871,31 +1158,30 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
 
   if(beat===0){
    lockedQuadrant=null;
-   titleStartedAt=0;
+   titleStartedAt=captureMode?virtualNowMs:0;
    heroFrames=0;
    ctx.setSheet(null);
    ctx.controlTower?.setOpen(false);
    applyUiState(false,instant);
-   setTitleVisible(true);
+   setTitleVisible(true,true);
    if(!heroPose().moving)ctx.seek(effectiveStartTime_s);
    const h=computeHeroCamera(beatStartedAt);
    lastHero=h;
    ctx.scene.frameAt(h.target,22,[0,1,0]);
    applyPerspective(h.camPos,h.target,HERO_FOV_DEG,h.dist);
    ctx.twin.setFilmRing(null,0);
-   ctx.twin.draw();
-   raf=requestAnimationFrame(tickHero);
+   if(!captureMode){ctx.twin.draw();raf=requestAnimationFrame(tickHero);}
    return;
   }
 
-  setTitleVisible(false);
+  setTitleVisible(false,true);
 
   if(beat===1){
    ctx.setSheet(null);
    ctx.controlTower?.setOpen(false);
    applyUiState(false,instant);
    const endSpan=warehouseASpan(CRANE_DIR);
-   if(instant||ctx.isReducedMotion()){
+   if(!captureMode&&(instant||ctx.isReducedMotion())){
     disablePerspective();
     const p=heroPose();
     ctx.scene.frameAt(WH_A_TARGET,endSpan,CRANE_DIR);
@@ -910,7 +1196,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    }
    const h=lastHero??computeHeroCamera(beatStartedAt);
    craneStart={target:h.target,yaw:h.yaw,elev:h.elev,visibleHeight:h.visibleHeight,fov:HERO_FOV_DEG};
-   raf=requestAnimationFrame(tickCrane);
+   if(!captureMode)raf=requestAnimationFrame(tickCrane);
    return;
   }
 
@@ -931,10 +1217,12 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    ctx.twin.setFilmRing([p.x,0,p.z],1);
    const f=stackedOverviewFrame(CRANE_DIR);
    cutOrFly(f.target,f.span,CRANE_DIR,instant);
-   if(autoplay){
-    beatTimer=window.setTimeout(()=>{autoplay=false;},BEAT2_REVEAL_MS);
+   if(!captureMode){
+    if(autoplay){
+     beatTimer=window.setTimeout(()=>{autoplay=false;},BEAT2_REVEAL_MS);
+    }
+    raf=requestAnimationFrame(tickRingTrack);
    }
-   raf=requestAnimationFrame(tickRingTrack);
    return;
   }
 
@@ -966,7 +1254,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
     :[p.x+1.5,1.0,Math.max(12,Math.min(p.z-3,24))];
    ctx.twin.setFilmRing([p.x,0,p.z],0.55);
    cutOrFly(zoneTarget,34,BUSY_ZONE_DIR,instant);
-   raf=requestAnimationFrame(tickRingTrack);
+   if(!captureMode)raf=requestAnimationFrame(tickRingTrack);
    return;
   }
 
@@ -987,8 +1275,108 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   applyUiState(false,instant);
   ctx.twin.setFilmRing(null,0);
   renderOutroCard();
+  if(captureMode&&!instant)outroTrans={startMs:virtualNowMs};
   const f=stackedOverviewFrame(HOME_DIR);
   cutOrFly(f.target,f.span,HOME_DIR,instant);
+ }
+
+ function updateCaptureBeatState(){
+  if(beat===0){
+   const h=computeHeroCamera(virtualNowMs);
+   lastHero=h;
+   applyPerspective(h.camPos,h.target,HERO_FOV_DEG,h.dist,22,1);
+   ctx.twin.setFilmRing(null,0);
+   if(titleVisible&&virtualNowMs-titleStartedAt>=TITLE_DURATION_MS){
+    setTitleVisible(false,false);
+   }
+   return;
+  }
+  if(beat===1&&craneStart){
+   const u=Math.max(0,Math.min(1,captureBeatFrame/captureBeatFrames(1)));
+   const e=easeInOutCubic(u);
+   const elevEase=1-Math.pow(1-u,2.2);
+   const p=heroPose();
+   const [endYaw,endElev]=yawElev(CRANE_DIR);
+   const yawDelta=Math.atan2(Math.sin(endYaw-craneStart.yaw),Math.cos(endYaw-craneStart.yaw));
+   const yaw=craneStart.yaw+yawDelta*e;
+   const elev=craneStart.elev+(endElev-craneStart.elev)*elevEase;
+   const endSpan=warehouseASpan(CRANE_DIR);
+   const r=ctx.twin.region()??{w:Math.max(1,ctx.host.clientWidth),h:Math.max(1,ctx.host.clientHeight)};
+   const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
+   const endVisibleHeight=endSpan/aspect;
+   const target:XYZ=[
+    p.x+(WH_A_TARGET[0]-p.x)*e,
+    1.06+(WH_A_TARGET[1]-1.06)*e,
+    p.z+(WH_A_TARGET[2]-p.z)*e,
+   ];
+   const visibleHeight=Math.exp(Math.log(craneStart.visibleHeight)+(Math.log(endVisibleHeight)-Math.log(craneStart.visibleHeight))*e);
+   const fov=Math.exp(Math.log(craneStart.fov)+(Math.log(BLEND_END_FOV_DEG)-Math.log(craneStart.fov))*e);
+   const dist=visibleHeight/(2*Math.tan(fov*Math.PI/360));
+   const dir=dirFromYawElev(yaw,elev);
+   const camPos:XYZ=[
+    target[0]+dir[0]*dist,
+    target[1]+dir[1]*dist,
+    target[2]+dir[2]*dist,
+   ];
+   const ringAlpha=Math.max(0,Math.min(1,(u-0.2)/0.6));
+   ctx.twin.setFilmRing([p.x,0,p.z],ringAlpha);
+   applyPerspective(camPos,target,fov,dist,22+e*28,1-e);
+   return;
+  }
+  if(beat===2||beat===4){
+   const p=heroPose();
+   ctx.twin.setFilmRing([p.x,0,p.z],beat===4?0.55:1);
+  }
+ }
+
+ async function captureStep():Promise<CaptureStepResult>{
+  if(disposed||captureFrameIdx>=totalFrames){
+   return {done:true,frame:captureFrameIdx,totalFrames,beat,t:ctx.getTime?.()??effectiveStartTime_s,virtualTimeMs:virtualNowMs};
+  }
+  if(captureFrameIdx>0){
+   virtualNowMs=captureFrameIdx*captureFrameDtMs;
+   captureBeatFrame++;
+   ctx.setCaptureClockMs?.(virtualNowMs);
+   if(captureBeatFrame>=captureBeatFrames(beat)){
+    if(beat<captureTo){
+     const prevBeat=beat;
+     captureBeatFrame=0;
+     if(prevBeat===1){
+      disablePerspective();
+      ctx.scene.frameAt(WH_A_TARGET,warehouseASpan(CRANE_DIR),CRANE_DIR);
+     }
+     goBeat(prevBeat+1,{instant:false,fromAutoplay:true});
+    }else{
+     return {done:true,frame:captureFrameIdx,totalFrames,beat,t:ctx.getTime?.()??effectiveStartTime_s,virtualTimeMs:virtualNowMs};
+    }
+   }
+   if(beat!==OUTRO_BEAT){
+    captureSimFrame++;
+    ctx.seek(effectiveStartTime_s+captureSimFrame*captureFrameDtS,true);
+   }
+   ctx.advanceFly?.(virtualNowMs);
+  }else{
+   virtualNowMs=0;
+   captureSimFrame=0;
+   ctx.setCaptureClockMs?.(0);
+   ctx.advanceFly?.(0);
+  }
+  updateCaptureBeatState();
+  updateCaptureTransitions(virtualNowMs);
+  syncCaptureAnimations(virtualNowMs);
+  ctx.twin.renderCaptureFrame?.(virtualNowMs);
+
+  const renderedFrame=captureFrameIdx;
+  captureFrameIdx++;
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+  return {
+   done:captureFrameIdx>=totalFrames,
+   frame:renderedFrame,
+   totalFrames,
+   beat,
+   t:ctx.getTime?.()??effectiveStartTime_s,
+   virtualTimeMs:virtualNowMs,
+  };
  }
 
  function toggleUi(){
@@ -1043,11 +1431,26 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  document.addEventListener('keydown',onKeyDown,true);
 
  // Start film playback at 1x on the deterministic start time and enter the requested beat.
+ if(captureMode)ctx.twin.setFilmCaptureMode?.(true);
  ctx.twin.setFilmMode(true);
  ctx.setSpeed(1);
  ctx.seek(effectiveStartTime_s);
- ctx.setPlaying(boot.initialBeat!==OUTRO_BEAT);
+ ctx.setPlaying(boot.initialBeat!==OUTRO_BEAT&&!captureMode);
  goBeat(boot.initialBeat,{instant:true,fromAutoplay:autoplay});
+
+ if(captureMode){
+  const captureApi:FilmCaptureApi={
+   step:captureStep,
+   done:()=>disposed||captureFrameIdx>=totalFrames,
+   totalFrames,
+   fps:captureFps,
+   from:captureFrom,
+   to:captureTo,
+   hold:captureHoldS,
+   frame:()=>captureFrameIdx,
+  };
+  (window as unknown as {__QOIMA_FILM_CAPTURE__?:FilmCaptureApi}).__QOIMA_FILM_CAPTURE__=captureApi;
+ }
 
  return {
   get beat(){return beat;},
@@ -1075,6 +1478,12 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    if(disposed)return;
    disposed=true;
    clearTimers();
+   if(captureMode){
+    clearAllCaptureUiInline();
+    delete (window as unknown as {__QOIMA_FILM_CAPTURE__?:FilmCaptureApi}).__QOIMA_FILM_CAPTURE__;
+    delete ctx.app.dataset.filmCapture;
+    delete document.body.dataset.filmCapture;
+   }
    document.removeEventListener('keydown',onKeyDown,true);
    titleEl.remove();
    outroEl.remove();

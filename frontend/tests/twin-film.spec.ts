@@ -321,6 +321,93 @@ test('dual-run film mode follows a real actor, shows «Расчёт» on beat 2,
   expect(errors).toEqual([]);
 });
 
+test('capture mode is deterministic across reloads and ignores wall-clock time', async ({ page }) => {
+  test.setTimeout(process.env.CI ? 180_000 : 90_000);
+  const errors = trackErrors(page);
+
+  await page.setViewportSize({ width: 800, height: 450 });
+  const captureUrl = `${baseURL}/twin-v3.html?film=1&capture=1&fps=60&from=0&to=2`;
+
+  const stepAndCollect = async (pauseAfterFrame?: number) => {
+    await page.goto(captureUrl, { waitUntil: 'load' });
+    await waitTwinReady(page);
+    await page.waitForFunction(() => !!(window as any).__QOIMA_FILM_CAPTURE__, null, { timeout: 30_000 });
+    await expect(page.locator('#twin')).toHaveAttribute('data-film-capture', '1');
+
+    const meta = await page.evaluate(() => {
+      const c = (window as any).__QOIMA_FILM_CAPTURE__;
+      return { totalFrames: c.totalFrames, done: c.done(), frame: c.frame() };
+    });
+    expect(meta.totalFrames).toBe(570);
+    expect(meta.done).toBe(false);
+    expect(meta.frame).toBe(0);
+
+    const states: {
+      frame: number;
+      beat: number;
+      t: number;
+      camera: { target: number[]; span: number; dir: number[] } | null;
+      titleVisible: boolean;
+      uiVisible: boolean;
+      usingPerspective: boolean;
+    }[] = [];
+
+    for (let i = 0; i < 30; i++) {
+      const res = await page.evaluate(async () => {
+        const step = await (window as any).__QOIMA_FILM_CAPTURE__.step();
+        const snap = (window as any).__QOIMA_TWIN_V3__.snapshot();
+        return {
+          frame: step.frame,
+          beat: snap.film.beat,
+          t: snap.t,
+          camera: snap.motion.camera,
+          titleVisible: snap.film.titleVisible,
+          uiVisible: snap.film.uiVisible,
+          usingPerspective: snap.film.usingPerspective,
+        };
+      });
+      states.push(res);
+
+      if (pauseAfterFrame !== undefined && i === pauseAfterFrame) {
+        const before = await page.evaluate(() => {
+          const snap = (window as any).__QOIMA_TWIN_V3__.snapshot();
+          return {
+            nextFrame: (window as any).__QOIMA_FILM_CAPTURE__.frame(),
+            beat: snap.film.beat,
+            t: snap.t,
+            camera: snap.motion.camera,
+            titleVisible: snap.film.titleVisible,
+            uiVisible: snap.film.uiVisible,
+          };
+        });
+        await page.waitForTimeout(800);
+        const after = await page.evaluate(() => {
+          const snap = (window as any).__QOIMA_TWIN_V3__.snapshot();
+          return {
+            nextFrame: (window as any).__QOIMA_FILM_CAPTURE__.frame(),
+            beat: snap.film.beat,
+            t: snap.t,
+            camera: snap.motion.camera,
+            titleVisible: snap.film.titleVisible,
+            uiVisible: snap.film.uiVisible,
+          };
+        });
+        expect(after).toEqual(before);
+      }
+    }
+    return states;
+  };
+
+  const run1 = await stepAndCollect(10);
+  const run2 = await stepAndCollect();
+
+  expect(run2).toEqual(run1);
+  expect(run1[0].beat).toBe(0);
+  expect(run1[0].t).toBe(29);
+  expect(run1[29].t).toBeCloseTo(29 + 29 / 60, 5);
+  expect(errors).toEqual([]);
+});
+
 test('film mode renders non-black 3D frames across beats @gpu', async ({ page }) => {
   test.setTimeout(180_000);
   const errors = trackErrors(page);

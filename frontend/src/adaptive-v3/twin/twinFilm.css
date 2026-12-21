@@ -436,3 +436,12 @@ body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
   transition-delay:0s!important;
  }
 }
+
+/* Capture mode (?film=1&capture=1): disable wall-clock CSS transitions and pause CSS
+   animations so JS/WAAPI drives every visual transition deterministically from the virtual clock. */
+body[data-film-capture="1"] *,
+body[data-film-capture="1"] *::before,
+body[data-film-capture="1"] *::after{
+ transition:none!important;
+ animation-play-state:paused!important;
+}
