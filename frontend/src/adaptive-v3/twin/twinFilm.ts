@@ -59,13 +59,12 @@ export const FILM_BEAT_COUNT=7;
 
 const BEAT0_DURATION_MS=5000;
 const TITLE_DURATION_MS=2000;
-const BEAT1_DURATION_MS=2500;
+const BEAT1_DURATION_MS=3600;
 const BEAT2_REVEAL_MS=1200;
 const BEAT2_CAPTURE_MS=2000;
 
 const HERO_FOV_DEG=35;
-const BLEND_END_FOV_DEG=2;
-const WH_A_TARGET:XYZ=[72,1.5,36];
+const BLEND_END_FOV_DEG=0.35;
 const CRANE_DIR:XYZ=[0,2.8,1];
 const CONTROL_TOWER_DIR:XYZ=[0,1.45,1];
 const BUSY_ZONE_DIR:XYZ=[0.55,0.95,1];
@@ -112,6 +111,7 @@ export type FilmContext={
   setFilmRing(pos:XYZ|null,alpha?:number):void;
   setFilmCaptureMode?(on:boolean):void;
   renderCaptureFrame?(virtualNowMs:number):void;
+  projectPoints?(points:XYZ[]):{x:number;y:number;visible:boolean}[];
   filmEffectsState():FilmLookEffectsState|null;
   filmFrameStats():{count:number;avg:number;p95:number}|null;
   setHeroVehicle(id:string|null,v?:Variant):void;
@@ -140,7 +140,7 @@ export type FilmContext={
  setSpeed(next:number):void;
  setPlaying(next:boolean):void;
  isPlaying():boolean;
- fly(target:XYZ,span:number,dir?:XYZ):void;
+ fly(target:XYZ,span:number,dir?:XYZ,durationMs?:number):void;
  stopCamera():void;
  overview():{target:XYZ;span:number};
  layoutPanels():void;
@@ -175,6 +175,7 @@ export type CaptureStepResult={
 export type FilmCaptureApi={
  step():Promise<CaptureStepResult>;
  done():boolean;
+ project(points:XYZ[]):{x:number;y:number;visible:boolean}[];
  readonly totalFrames:number;
  readonly fps:number;
  readonly from:number;
@@ -218,6 +219,9 @@ type RunHeroChoice={
 };
 
 const clampBeat=(n:number)=>Math.max(0,Math.min(FILM_BEAT_COUNT-1,Math.trunc(n)));
+const clamp01=(x:number)=>x<0?0:x>1?1:x;
+const smoothstep=(a:number,b:number,x:number)=>{const t=clamp01((x-a)/(b-a));return t*t*(3-2*t);};
+const easeInOutSine=(x:number)=>0.5-0.5*Math.cos(Math.PI*clamp01(x));
 const easeInOutCubic=(x:number)=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
 function cubicBezier(x1:number,y1:number,x2:number,y2:number):(x:number)=>number{
  const cx=3*x1,bx=3*(x2-x1)-cx,ax=1-cx-bx;
@@ -676,43 +680,55 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
      document.body.dataset.filmUi='visible';
     }
    }
-   ctx.twin.setFilmFullBleed(!visible);
+   ctx.twin.setFilmFullBleed(true);
    ctx.layoutPanels();
    return;
   }
   if(instant)setInstant(true);
   ctx.app.dataset.filmUi=val;
   document.body.dataset.filmUi=val;
-  ctx.twin.setFilmFullBleed(!visible);
+  ctx.twin.setFilmFullBleed(true);
   ctx.layoutPanels();
   if(instant)requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!disposed)setInstant(false);}));
  }
 
- function warehouseASpan(dir:XYZ):number{
-  const w=Math.max(1,ctx.host.clientWidth);
-  const h=Math.max(1,ctx.host.clientHeight);
-  const r=ctx.twin.region()??{w,h};
-  const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
-  const [,elev]=yawElev(dir);
-  const projectedDepth=72*Math.sin(elev)+6.5*Math.cos(elev);
-  return Math.max(158,(projectedDepth+16)*aspect);
- }
-
- function stackedOverviewFrame(dir:XYZ):{target:XYZ;span:number}{
+ function stackedOverviewFrame(dir:XYZ,forBeat2Ui=false):{target:XYZ;span:number}{
   const W=Math.max(1,ctx.host.clientWidth);
   const H=Math.max(1,ctx.host.clientHeight);
-  const r=ctx.twin.region()??{x:14,y:14,w:Math.max(240,W-28),h:Math.max(160,H-28)};
+  const r=ctx.twin.region()??{x:0,y:0,w:W,h:H};
+  const narrow=W<720;
+  const showUi=forBeat2Ui||uiVisible;
+
+  let leftEdge=r.x;
+  let rightEdge=r.x+r.w;
+  if(showUi&&!narrow){
+   const ctEl=ctx.app.querySelector<HTMLElement>('#tw-ct');
+   const shiftEl=ctx.app.querySelector<HTMLElement>('#tw-shift');
+   const ctExpected=forBeat2Ui?!runMode:ctx.app.dataset.controlTower==='open';
+   if(ctExpected){
+    const w=ctEl&&ctEl.offsetWidth>0?ctEl.offsetLeft+ctEl.offsetWidth:(W<=1540?320:344)+16;
+    leftEdge=Math.max(leftEdge,w);
+   }else if(shiftEl&&!shiftEl.hidden&&shiftEl.offsetWidth>0){
+    leftEdge=Math.max(leftEdge,shiftEl.offsetLeft+shiftEl.offsetWidth);
+   }
+   const rightSheet=ctx.app.querySelector<HTMLElement>('[data-sheet="now"]');
+   const rightExpected=forBeat2Ui?!runMode:ctx.app.dataset.right==='true';
+   if(rightExpected){
+    const rx=rightSheet&&rightSheet.offsetWidth>0?rightSheet.offsetLeft:W-(W<=1540?336:360)-16;
+    rightEdge=Math.min(rightEdge,rx);
+   }
+  }
 
   const nav=ctx.app.querySelector<HTMLElement>('.tw-motion-nav');
   const tl=ctx.app.querySelector<HTMLElement>('.tw-tl');
   const dock=ctx.app.querySelector<HTMLElement>('.tw-dock');
-  const topChrome=uiVisible?Math.max(
+  const topChrome=showUi?Math.max(
    r.y,
-   nav&&nav.offsetHeight>0?nav.offsetTop+nav.offsetHeight:0,
+   (!runMode&&nav&&nav.offsetHeight>0)?nav.offsetTop+nav.offsetHeight:0,
    tl&&tl.offsetHeight>0?tl.offsetTop+tl.offsetHeight:0,
    62,
   ):r.y+12;
-  const botChrome=uiVisible?Math.min(
+  const botChrome=showUi?Math.min(
    r.y+r.h,
    dock&&dock.offsetTop>0?dock.offsetTop:H-76,
   ):r.y+r.h-12;
@@ -720,11 +736,14 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   const padX=16;
   const padTop=20;
   const padBot=18;
-  const freeW=Math.max(160,r.w-2*padX);
+  const freeW=Math.max(160,rightEdge-leftEdge-2*padX);
+  const freeLeft=leftEdge+padX;
+  const freeCx=freeLeft+freeW/2;
   const freeTop=topChrome+padTop;
   const freeBot=Math.max(freeTop+120,botChrome-padBot);
   const freeH=freeBot-freeTop;
   const freeCy=(freeTop+freeBot)/2;
+  const regionCx=r.x+r.w/2;
   const regionCy=r.y+r.h/2;
 
   const xMin=-6,xMax=150;
@@ -740,10 +759,12 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   const pxPerM=Math.min(freeW/worldW,freeH/worldH);
   const span=r.w/pxPerM;
 
+  const xMid=(xMin+xMax)/2;
   const zMid=(zMin+zMax)/2;
+  const dxPx=freeCx-regionCx;
   const dyPx=freeCy-regionCy;
+  const targetX=xMid-dxPx/pxPerM;
   const targetZ=zMid-((yMax/2-ty)*cosE+dyPx/pxPerM)/sinE;
-  const targetX=(xMin+xMax)/2;
   return {target:[targetX,ty,targetZ],span};
  }
 
@@ -836,38 +857,60 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   return {frontSign:options[0].frontSign,sideSign:options[0].sideSign};
  }
 
- /** Low 3/4 tracking shot framing the hero at ~45% frame height against the interior. */
+ /** Low 3/4 dynamic tracking shot: starts low & slightly to the side of the hero,
+  *  swings smoothly round to a low 3/4 front view with a slow push-in and subtle
+  *  deterministic gimbal sway (faded to 0 at handover). */
+ function resolveSafeCamXZ(px:number,pz:number,desiredX:number,desiredZ:number,camY:number):[number,number]{
+  if(!isCameraBlocked(desiredX,camY,desiredZ))return [desiredX,desiredZ];
+  const dx=desiredX-px,dz=desiredZ-pz;
+  for(const k of [0.85,0.7,0.55,0.4,0.25,0.12]){
+   const tx=px+dx*k,tz=pz+dz*k;
+   if(!isCameraBlocked(tx,camY,tz))return [tx,tz];
+  }
+  return [desiredX,desiredZ];
+ }
+
  function computeHeroCamera(now:number){
   const p=heroPose();
-  const elapsed=Math.max(0,Math.min(1,(now-beatStartedAt)/BEAT0_DURATION_MS));
-  const drift=ctx.isReducedMotion()?0:elapsed;
+  const u=ctx.isReducedMotion()?1:clamp01((now-beatStartedAt)/BEAT0_DURATION_MS);
+  const e=easeInOutSine(u);
+  const beatTimeS=u*BEAT0_DURATION_MS/1000;
   const isActor=runMode;
-  const frontBase=isActor?5.1:6.75;
-  const sideBase=isActor?2.25:2.65;
-  const camYBase=isActor?1.24:1.44;
-  const targetY=isActor?0.88:1.04;
+
+  const startAngle=isActor?56*Math.PI/180:60*Math.PI/180;
+  const endAngle=isActor?22*Math.PI/180:20*Math.PI/180;
+  const startDist=isActor?5.5:7.3;
+  const endDist=isActor?4.5:6.1;
+  const startY=isActor?1.18:1.28;
+  const endY=isActor?1.30:1.48;
+  const targetYBase=isActor?0.88:1.04;
+
+  const angle=startAngle+(endAngle-startAngle)*e;
+  const radial=startDist+(endDist-startDist)*e;
+  const frontDist=Math.cos(angle)*radial;
+  const sideOffset=Math.sin(angle)*radial;
+  const camYBase=startY+(endY-startY)*e;
 
   if(!lockedQuadrant){
-   lockedQuadrant=pickBestQuadrant(p,frontBase,sideBase,camYBase);
+   lockedQuadrant=pickBestQuadrant(p,Math.cos(endAngle)*endDist,Math.sin(endAngle)*endDist,endY);
   }
   const {frontSign,sideSign}=lockedQuadrant;
   const fwdX=Math.sin(p.yaw),fwdZ=Math.cos(p.yaw);
   const rightX=Math.cos(p.yaw),rightZ=-Math.sin(p.yaw);
-  const sideOffset=(sideBase-0.35*drift)*sideSign;
-  const frontDist=(frontBase-0.25*drift)*frontSign;
-  const camY=camYBase+0.12*drift;
-  const target:XYZ=[p.x,targetY,p.z];
-  let cx=p.x+fwdX*frontDist+rightX*sideOffset;
-  let cz=p.z+fwdZ*frontDist+rightZ*sideOffset;
 
-  // Slide laterally slightly closer to hero axis if a rack corner enters the drift path.
-  if(isCameraBlocked(cx,camY,cz)){
-   for(const k of [0.7,0.45,0.2,0]){
-    const tx=p.x+fwdX*frontDist+rightX*sideOffset*k;
-    const tz=p.z+fwdZ*frontDist+rightZ*sideOffset*k;
-    if(!isCameraBlocked(tx,camY,tz)){cx=tx;cz=tz;break;}
-   }
-  }
+  // Subtle deterministic sway/bob from the virtual clock, smoothly damped out before Beat 1 crane.
+  const swayFade=ctx.isReducedMotion()?0:(1-smoothstep(0.78,1.0,u));
+  const swayLat=Math.sin(beatTimeS*0.95)*0.14*swayFade;
+  const swayFwd=Math.sin(beatTimeS*0.62+0.4)*0.08*swayFade;
+  const swayY=Math.sin(beatTimeS*1.45+0.6)*0.055*swayFade;
+  const swayTargetY=Math.cos(beatTimeS*1.1)*0.025*swayFade;
+
+  const rawSide=sideOffset*sideSign+swayLat;
+  const rawFront=frontDist*frontSign+swayFwd;
+  const camY=camYBase+swayY;
+  const target:XYZ=[p.x,targetYBase+swayTargetY,p.z];
+  const [cx,cz]=resolveSafeCamXZ(p.x,p.z,p.x+fwdX*rawFront+rightX*rawSide,p.z+fwdZ*rawFront+rightZ*rawSide,camY);
+
   const camPos:XYZ=[cx,camY,cz];
   const dx=camPos[0]-target[0],dy=camPos[1]-target[1],dz=camPos[2]-target[2];
   const dist=Math.hypot(dx,dy,dz);
@@ -879,13 +922,54 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
 
  function applyPerspective(camPos:XYZ,target:XYZ,fov:number,dist:number,shadowSpan=22,effectWeight=1){
   perspCam.fov=fov;
-  perspCam.near=Math.max(0.2,dist-450);
-  perspCam.far=dist+450;
+  perspCam.near=Math.max(0.2,dist-550);
+  perspCam.far=dist+550;
   perspCam.position.set(camPos[0],camPos[1],camPos[2]);
   perspCam.lookAt(target[0],target[1],target[2]);
   perspCam.updateMatrixWorld();
   usingPerspective=true;
   ctx.twin.setFilmCamera(perspCam,target,shadowSpan,effectWeight);
+ }
+
+ /** Shared continuous crane + dolly-zoom curve from Beat 0 hero straight to the final
+  *  stacked A+B UI overview framing (used identically by live and capture modes). */
+ function applyCraneFrame(uRaw:number):{endFrame:{target:XYZ;span:number};complete:boolean}{
+  const u=clamp01(uRaw);
+  const start=craneStart!;
+  const endFrame=stackedOverviewFrame(CRANE_DIR,true);
+  const r=ctx.twin.region()??{w:Math.max(1,ctx.host.clientWidth),h:Math.max(1,ctx.host.clientHeight)};
+  const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
+  const endVisibleHeight=endFrame.span/aspect;
+
+  const e=easeInOutCubic(u);
+  const eElev=easeInOutSine(u);
+  const fBlend=smoothstep(0.28,1.0,u);
+  const effectWeight=1-easeInOutSine(u);
+
+  const [endYaw,endElev]=yawElev(CRANE_DIR);
+  const yawDelta=Math.atan2(Math.sin(endYaw-start.yaw),Math.cos(endYaw-start.yaw));
+  const yaw=start.yaw+yawDelta*e;
+  const elev=start.elev+(endElev-start.elev)*eElev;
+
+  const target:XYZ=[
+   start.target[0]+(endFrame.target[0]-start.target[0])*e,
+   start.target[1]+(endFrame.target[1]-start.target[1])*e,
+   start.target[2]+(endFrame.target[2]-start.target[2])*e,
+  ];
+  const visibleHeight=Math.exp(Math.log(start.visibleHeight)+(Math.log(endVisibleHeight)-Math.log(start.visibleHeight))*e);
+  const fov=Math.exp(Math.log(start.fov)+(Math.log(BLEND_END_FOV_DEG)-Math.log(start.fov))*fBlend);
+  const dist=visibleHeight/(2*Math.tan(fov*Math.PI/360));
+  const dir=dirFromYawElev(yaw,elev);
+  const camPos:XYZ=[
+   target[0]+dir[0]*dist,
+   target[1]+dir[1]*dist,
+   target[2]+dir[2]*dist,
+  ];
+  const p=heroPose();
+  const ringAlpha=smoothstep(0.30,0.85,u);
+  ctx.twin.setFilmRing([p.x,0,p.z],ringAlpha);
+  applyPerspective(camPos,target,fov,dist,22+e*68,effectWeight);
+  return {endFrame,complete:u>=1};
  }
 
  function disablePerspective(){
@@ -1074,44 +1158,17 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  function tickCrane(now:number){
   raf=0;
   if(disposed||beat!==1||!craneStart)return;
-  const u=Math.max(0,Math.min(1,(now-beatStartedAt)/BEAT1_DURATION_MS));
-  const e=easeInOutCubic(u);
-  const elevEase=1-Math.pow(1-u,2.2);
-  const p=heroPose();
-  const [endYaw,endElev]=yawElev(CRANE_DIR);
-  const yawDelta=Math.atan2(Math.sin(endYaw-craneStart.yaw),Math.cos(endYaw-craneStart.yaw));
-  const yaw=craneStart.yaw+yawDelta*e;
-  const elev=craneStart.elev+(endElev-craneStart.elev)*elevEase;
-  const endSpan=warehouseASpan(CRANE_DIR);
-  const r=ctx.twin.region()??{w:Math.max(1,ctx.host.clientWidth),h:Math.max(1,ctx.host.clientHeight)};
-  const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
-  const endVisibleHeight=endSpan/aspect;
-
-  const target:XYZ=[
-   p.x+(WH_A_TARGET[0]-p.x)*e,
-   1.06+(WH_A_TARGET[1]-1.06)*e,
-   p.z+(WH_A_TARGET[2]-p.z)*e,
-  ];
-  const visibleHeight=Math.exp(Math.log(craneStart.visibleHeight)+(Math.log(endVisibleHeight)-Math.log(craneStart.visibleHeight))*e);
-  const fov=Math.exp(Math.log(craneStart.fov)+(Math.log(BLEND_END_FOV_DEG)-Math.log(craneStart.fov))*e);
-  const dist=visibleHeight/(2*Math.tan(fov*Math.PI/360));
-  const dir=dirFromYawElev(yaw,elev);
-  const camPos:XYZ=[
-   target[0]+dir[0]*dist,
-   target[1]+dir[1]*dist,
-   target[2]+dir[2]*dist,
-  ];
-  const ringAlpha=Math.max(0,Math.min(1,(u-0.2)/0.6));
-  ctx.twin.setFilmRing([p.x,0,p.z],ringAlpha);
-
+  const u=clamp01((now-beatStartedAt)/BEAT1_DURATION_MS);
   if(u<1){
-   applyPerspective(camPos,target,fov,dist,22+e*28,1-e);
+   applyCraneFrame(u);
    raf=requestAnimationFrame(tickCrane);
    return;
   }
 
+  const endFrame=stackedOverviewFrame(CRANE_DIR,true);
+  const p=heroPose();
   disablePerspective();
-  ctx.scene.frameAt(WH_A_TARGET,endSpan,CRANE_DIR);
+  ctx.scene.frameAt(endFrame.target,endFrame.span,CRANE_DIR);
   ctx.twin.setFilmRing([p.x,0,p.z],1);
   ctx.twin.draw();
 
@@ -1180,11 +1237,11 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    ctx.setSheet(null);
    ctx.controlTower?.setOpen(false);
    applyUiState(false,instant);
-   const endSpan=warehouseASpan(CRANE_DIR);
+   const endFrame=stackedOverviewFrame(CRANE_DIR,true);
    if(!captureMode&&(instant||ctx.isReducedMotion())){
     disablePerspective();
     const p=heroPose();
-    ctx.scene.frameAt(WH_A_TARGET,endSpan,CRANE_DIR);
+    ctx.scene.frameAt(endFrame.target,endFrame.span,CRANE_DIR);
     ctx.twin.setFilmRing([p.x,0,p.z],1);
     ctx.twin.draw();
     if(autoplay){
@@ -1195,7 +1252,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
     return;
    }
    const h=lastHero??computeHeroCamera(beatStartedAt);
-   craneStart={target:h.target,yaw:h.yaw,elev:h.elev,visibleHeight:h.visibleHeight,fov:HERO_FOV_DEG};
+   craneStart={target:[...h.target] as XYZ,yaw:h.yaw,elev:h.elev,visibleHeight:h.visibleHeight,fov:HERO_FOV_DEG};
    if(!captureMode)raf=requestAnimationFrame(tickCrane);
    return;
   }
@@ -1204,6 +1261,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   disablePerspective();
 
   if(beat===2){
+   const before=ctx.scene.frameState();
    if(!runMode){
     ctx.controlTower?.setCopy('A');
     ctx.controlTower?.setOpen(true);
@@ -1216,7 +1274,14 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    const p=heroPose();
    ctx.twin.setFilmRing([p.x,0,p.z],1);
    const f=stackedOverviewFrame(CRANE_DIR);
-   cutOrFly(f.target,f.span,CRANE_DIR,instant);
+   const matchesBefore=Math.hypot(before.target[0]-f.target[0],before.target[2]-f.target[2])<0.05&&Math.abs(before.span-f.span)<0.05;
+   if(instant||ctx.isReducedMotion()||matchesBefore){
+    ctx.stopCamera();
+    ctx.scene.frameAt(f.target,f.span,CRANE_DIR);
+   }else{
+    ctx.stopCamera();
+    ctx.fly(f.target,f.span,CRANE_DIR,BEAT2_REVEAL_MS);
+   }
    if(!captureMode){
     if(autoplay){
      beatTimer=window.setTimeout(()=>{autoplay=false;},BEAT2_REVEAL_MS);
@@ -1292,35 +1357,8 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    return;
   }
   if(beat===1&&craneStart){
-   const u=Math.max(0,Math.min(1,captureBeatFrame/captureBeatFrames(1)));
-   const e=easeInOutCubic(u);
-   const elevEase=1-Math.pow(1-u,2.2);
-   const p=heroPose();
-   const [endYaw,endElev]=yawElev(CRANE_DIR);
-   const yawDelta=Math.atan2(Math.sin(endYaw-craneStart.yaw),Math.cos(endYaw-craneStart.yaw));
-   const yaw=craneStart.yaw+yawDelta*e;
-   const elev=craneStart.elev+(endElev-craneStart.elev)*elevEase;
-   const endSpan=warehouseASpan(CRANE_DIR);
-   const r=ctx.twin.region()??{w:Math.max(1,ctx.host.clientWidth),h:Math.max(1,ctx.host.clientHeight)};
-   const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
-   const endVisibleHeight=endSpan/aspect;
-   const target:XYZ=[
-    p.x+(WH_A_TARGET[0]-p.x)*e,
-    1.06+(WH_A_TARGET[1]-1.06)*e,
-    p.z+(WH_A_TARGET[2]-p.z)*e,
-   ];
-   const visibleHeight=Math.exp(Math.log(craneStart.visibleHeight)+(Math.log(endVisibleHeight)-Math.log(craneStart.visibleHeight))*e);
-   const fov=Math.exp(Math.log(craneStart.fov)+(Math.log(BLEND_END_FOV_DEG)-Math.log(craneStart.fov))*e);
-   const dist=visibleHeight/(2*Math.tan(fov*Math.PI/360));
-   const dir=dirFromYawElev(yaw,elev);
-   const camPos:XYZ=[
-    target[0]+dir[0]*dist,
-    target[1]+dir[1]*dist,
-    target[2]+dir[2]*dist,
-   ];
-   const ringAlpha=Math.max(0,Math.min(1,(u-0.2)/0.6));
-   ctx.twin.setFilmRing([p.x,0,p.z],ringAlpha);
-   applyPerspective(camPos,target,fov,dist,22+e*28,1-e);
+   const u=clamp01(captureBeatFrame/captureBeatFrames(1));
+   applyCraneFrame(u);
    return;
   }
   if(beat===2||beat===4){
@@ -1342,8 +1380,9 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
      const prevBeat=beat;
      captureBeatFrame=0;
      if(prevBeat===1){
+      const endFrame=stackedOverviewFrame(CRANE_DIR,true);
       disablePerspective();
-      ctx.scene.frameAt(WH_A_TARGET,warehouseASpan(CRANE_DIR),CRANE_DIR);
+      ctx.scene.frameAt(endFrame.target,endFrame.span,CRANE_DIR);
      }
      goBeat(prevBeat+1,{instant:false,fromAutoplay:true});
     }else{
@@ -1433,15 +1472,23 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  // Start film playback at 1x on the deterministic start time and enter the requested beat.
  if(captureMode)ctx.twin.setFilmCaptureMode?.(true);
  ctx.twin.setFilmMode(true);
+ ctx.twin.setFilmFullBleed(true);
  ctx.setSpeed(1);
  ctx.seek(effectiveStartTime_s);
- ctx.setPlaying(boot.initialBeat!==OUTRO_BEAT&&!captureMode);
- goBeat(boot.initialBeat,{instant:true,fromAutoplay:autoplay});
+ const reducedEntry=!captureMode&&!boot.hasExplicitBeat&&boot.initialBeat===0&&ctx.isReducedMotion();
+ const entryBeat=reducedEntry?2:boot.initialBeat;
+ if(reducedEntry)autoplay=false;
+ ctx.setPlaying(entryBeat!==OUTRO_BEAT&&!captureMode);
+ goBeat(entryBeat,{instant:true,fromAutoplay:autoplay});
 
  if(captureMode){
   const captureApi:FilmCaptureApi={
    step:captureStep,
    done:()=>disposed||captureFrameIdx>=totalFrames,
+   project:(points:XYZ[])=>{
+    if(ctx.twin.projectPoints)return ctx.twin.projectPoints(points);
+    return points.map(()=>({x:0,y:0,visible:false}));
+   },
    totalFrames,
    fps:captureFps,
    from:captureFrom,

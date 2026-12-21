@@ -338,7 +338,7 @@ test('capture mode is deterministic across reloads and ignores wall-clock time',
       const c = (window as any).__QOIMA_FILM_CAPTURE__;
       return { totalFrames: c.totalFrames, done: c.done(), frame: c.frame() };
     });
-    expect(meta.totalFrames).toBe(570);
+    expect(meta.totalFrames).toBe(636);
     expect(meta.done).toBe(false);
     expect(meta.frame).toBe(0);
 
@@ -405,6 +405,104 @@ test('capture mode is deterministic across reloads and ignores wall-clock time',
   expect(run1[0].beat).toBe(0);
   expect(run1[0].t).toBe(29);
   expect(run1[29].t).toBeCloseTo(29 + 29 / 60, 5);
+  expect(errors).toEqual([]);
+});
+
+test('capture mode opening camera changes smoothly across beats 0->2 with invisible perspective->ortho handover', async ({ page }) => {
+  test.setTimeout(process.env.CI ? 300_000 : 180_000);
+  const errors = trackErrors(page);
+
+  const W = 800;
+  const H = 450;
+  await page.setViewportSize({ width: W, height: H });
+  await page.goto(`${baseURL}/twin-v3.html?film=1&capture=1&fps=10&from=0&to=2`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+  await page.waitForFunction(() => !!(window as any).__QOIMA_FILM_CAPTURE__, null, { timeout: 30_000 });
+
+  const worldPoints: [number, number, number][] = [
+    [0, 0, 0],
+    [144, 0, 0],
+    [0, 0, 72],
+    [144, 0, 72],
+    [73.7, 1.0, 36.8],
+    [0, 0, 84],
+    [144, 0, 156],
+  ];
+
+  const samples = await page.evaluate(async (pts) => {
+    const cap = (window as any).__QOIMA_FILM_CAPTURE__;
+    const total = cap.totalFrames as number;
+    const out: {
+      frame: number;
+      beat: number;
+      usingPerspective: boolean;
+      pts: { x: number; y: number; visible: boolean }[];
+    }[] = [];
+    for (let i = 0; i < total; i++) {
+      const step = await cap.step();
+      const snap = (window as any).__QOIMA_TWIN_V3__.snapshot();
+      out.push({
+        frame: step.frame as number,
+        beat: snap.film.beat as number,
+        usingPerspective: snap.film.usingPerspective as boolean,
+        pts: cap.project(pts) as { x: number; y: number; visible: boolean }[],
+      });
+    }
+    return out;
+  }, worldPoints);
+
+  expect(samples.length).toBeGreaterThan(80);
+
+  let maxDelta = 0;
+  let maxDeltaInfo = '';
+  let handoverDelta = -1;
+  let handoverFrame = -1;
+  let beat2MaxDelta = 0;
+
+  for (let i = 1; i < samples.length; i++) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    let frameMax = 0;
+    for (let j = 0; j < worldPoints.length; j++) {
+      const a = prev.pts[j];
+      const b = cur.pts[j];
+      expect(Number.isFinite(b.x) && Number.isFinite(b.y)).toBe(true);
+      if (!a.visible || !b.visible) continue;
+      const inBoundsA = a.x >= 0 && a.x <= W && a.y >= 0 && a.y <= H;
+      const inBoundsB = b.x >= 0 && b.x <= W && b.y >= 0 && b.y <= H;
+      if (!inBoundsA || !inBoundsB) continue;
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d > frameMax) frameMax = d;
+      if (d > maxDelta) {
+        maxDelta = d;
+        maxDeltaInfo = `frame ${prev.frame}->${cur.frame} (beat ${prev.beat}->${cur.beat}, pt ${j})`;
+      }
+    }
+    if (prev.usingPerspective && !cur.usingPerspective) {
+      handoverFrame = cur.frame;
+      handoverDelta = frameMax;
+    }
+    if (prev.beat === 2 && cur.beat === 2 && frameMax > beat2MaxDelta) {
+      beat2MaxDelta = frameMax;
+    }
+  }
+
+  expect(handoverFrame, 'perspective->ortho handover occurred').toBeGreaterThan(0);
+  expect(handoverDelta, `handover delta at frame ${handoverFrame}`).toBeLessThan(2.5);
+  expect(beat2MaxDelta, 'beat 2 UI reveal camera delta').toBeLessThan(1.5);
+  expect(maxDelta, `max per-frame delta (${maxDeltaInfo})`).toBeLessThan(90);
+
+  // Final frame must keep all corners of Warehouse A and both B reference corners in frame.
+  const last = samples[samples.length - 1];
+  expect(last.beat).toBe(2);
+  expect(last.usingPerspective).toBe(false);
+  for (const pt of last.pts) {
+    expect(pt.visible).toBe(true);
+    expect(pt.x).toBeGreaterThanOrEqual(0);
+    expect(pt.x).toBeLessThanOrEqual(W);
+    expect(pt.y).toBeGreaterThanOrEqual(0);
+    expect(pt.y).toBeLessThanOrEqual(H);
+  }
   expect(errors).toEqual([]);
 });
 

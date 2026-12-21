@@ -352,11 +352,11 @@ const HOME_DIR:XYZ=[0,1.15,1];
 const yawElev=(d:XYZ)=>[Math.atan2(d[0],d[2]),Math.asin(d[1]/Math.hypot(...d))] as const;
 const homeShown=()=>{const s=scene?.frameState();if(!s)return;const [y,e]=yawElev(s.dir),[hy,he]=yawElev(HOME_DIR);homeBtn.dataset.shown=String(Math.abs(s.span-overview().span)>1||s.target.some((v,i)=>Math.abs(v-overview().target[i])>1)||Math.abs(y-hy)>.02||Math.abs(e-he)>.02);planView.update();};
 /** Animated move; keeps the current viewing angle unless a direction is given. */
-function fly(target:XYZ,span:number,dir?:XYZ){
+function fly(target:XYZ,span:number,dir?:XYZ,durationMs?:number){
  if(!scene)return;nav?.stop();cancelAnimationFrame(flyRaf);const sc=scene,from=sc.frameState();flyTarget={target:[...target],span,dir:[...(dir??from.dir)]};
  const [y0,e0]=yawElev(from.dir),[y1r,e1]=yawElev(dir??from.dir),y1=y0+Math.atan2(Math.sin(y1r-y0),Math.cos(y1r-y0)),turn=Math.hypot(y1-y0,e1-e0);
  // Gentle start and landing; longer trips take a little longer so the speed never spikes.
- const trip=Math.hypot(target[0]-from.target[0],target[2]-from.target[2])/Math.max(span,from.span)+Math.abs(Math.log(span/from.span))+turn,start=performance.now(),dur=reduced.matches?0:Math.min(1500,850+trip*420);
+ const trip=Math.hypot(target[0]-from.target[0],target[2]-from.target[2])/Math.max(span,from.span)+Math.abs(Math.log(span/from.span))+turn,start=performance.now(),dur=reduced.matches?0:(durationMs!==undefined?Math.max(0,durationMs):Math.min(1500,850+trip*420));
  const ease=(x:number)=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,ls=Math.log(from.span),le=Math.log(span);
  if(filmBoot.capture){
   captureFly={sc,from:from.target,target:[...target],y0,e0,y1,e1,ls,le,dur,startMs:captureNowMs};
@@ -812,7 +812,7 @@ async function load(){
   const keys=Object.keys(WAREHOUSE_BASE_FILES) as (keyof WarehouseTexts)[],values=await Promise.all(keys.map(k=>readLocal(WAREHOUSE_BASE_FILES[k],owned.signal)));
   const sourceTexts=Object.fromEntries(keys.map((k,i)=>[k,values[i]])) as WarehouseTexts;
   const data=await adaptWarehouseV3(sourceTexts);if(token!==serial)return;
-  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(filmBoot.capture)tw.setFilmCaptureMode(true);if(filmBoot.active&&filmBoot.initialBeat<2)tw.setFilmFullBleed(true);if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
+  const tw=createTwinRenderer(data,layer,()=>reduced.matches);twin=tw;if(filmBoot.capture)tw.setFilmCaptureMode(true);if(filmBoot.active)tw.setFilmFullBleed(true);if(isDualRun){tw.setVariantLabel('A','A',` · ${runId!.slice(0,8)}`);tw.setVariantLabel('B','B',` · ${runBId!.slice(0,8)}`);}layoutPanels();tw.onBubble((id,v)=>select(id,'actor',v));
   // The A/B labels stand by their warehouse: a click takes you to that one, to look at it on its own.
   tw.onLabel(v=>{const o=tw.offsetOf(v);fly([OVERVIEW.target[0],OVERVIEW.target[1],OVERVIEW.target[2]+o[2]],mode==='side'?150:OVERVIEW.span);});
   let world:Scene|undefined;

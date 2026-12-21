@@ -81,6 +81,16 @@ type SavedKeyShadow={
  normalBias:number;
 };
 
+type TunedMatEntry={
+ mat:THREE.MeshStandardMaterial;
+ origRoughness:number;
+ origMetalness:number;
+ origColor:THREE.Color;
+ targetRoughness:number;
+ targetMetalness:number;
+ targetColor:THREE.Color;
+};
+
 type SavedMeshMat={
  mesh:THREE.Mesh;
  material:THREE.Material|THREE.Material[];
@@ -91,6 +101,11 @@ const FOG_NEAR=28;
 const FOG_FAR=138;
 const HERO_ENV_INTENSITY=0.45;
 const ORTHO_ENV_INTENSITY=0.22;
+const HERO_KEY_COLOR=new THREE.Color('#ffebd0');
+const HERO_KEY_INTENSITY=3.6;
+const HERO_HEMI_INTENSITY=1.18;
+const HERO_FILL_COLOR=new THREE.Color('#cce0ff');
+const HERO_FILL_INTENSITY=0.82;
 const MAX_DYNAMIC_CONTACTS=512;
 
 /** Material roughness/metalness profile inspired by Stage 1 of the realism roadmap. */
@@ -197,15 +212,20 @@ export function createFilmLook(
 
  const savedLights:SavedLight[]=[];
  let keyLight:THREE.DirectionalLight|null=null;
+ let savedKeyEntry:SavedLight|null=null;
  let hemiLight:THREE.HemisphereLight|null=null;
+ let savedHemiEntry:SavedLight|null=null;
  let fillLight:THREE.DirectionalLight|null=null;
+ let savedFillEntry:SavedLight|null=null;
  let savedKeyShadow:SavedKeyShadow|null=null;
 
  scene.traverse(o=>{
   if(o instanceof THREE.Light){
-   savedLights.push({light:o,intensity:o.intensity,color:o.color.clone()});
+   const entry:SavedLight={light:o,intensity:o.intensity,color:o.color.clone()};
+   savedLights.push(entry);
    if(o instanceof THREE.DirectionalLight&&o.castShadow&&!keyLight){
     keyLight=o;
+    savedKeyEntry=entry;
     savedKeyShadow={
      light:o,
      mapSize:o.shadow.mapSize.clone(),
@@ -215,8 +235,10 @@ export function createFilmLook(
     };
    }else if(o instanceof THREE.HemisphereLight&&!hemiLight){
     hemiLight=o;
+    savedHemiEntry=entry;
    }else if(o instanceof THREE.DirectionalLight&&!o.castShadow&&!fillLight){
     fillLight=o;
+    savedFillEntry=entry;
    }
   }
  });
@@ -238,6 +260,8 @@ export function createFilmLook(
  const savedMats:SavedMeshMat[]=[];
  const clonedMatCache=new Map<THREE.Material,THREE.Material>();
  const ownedMats:THREE.Material[]=[];
+ const tunedMats:TunedMatEntry[]=[];
+ let lastMatWeight=-1;
 
  function tuneMaterial(orig:THREE.Material):THREE.Material{
   const cached=clonedMatCache.get(orig);
@@ -246,16 +270,40 @@ export function createFilmLook(
   const profile=filmPbrProfile(orig.name);
   if(!profile)return orig;
   const clone=orig.clone();
-  clone.roughness=profile.roughness;
-  clone.metalness=profile.metalness;
+  const origColor=orig.color.clone();
+  const targetColor=origColor.clone();
   // Slightly deepen concrete albedo contrast in linear space so floor lines pop subtly
   if(/Wayfinding_concrete|Shell_floor/i.test(orig.name)){
-   clone.color.multiplyScalar(0.94);
+   targetColor.multiplyScalar(0.94);
   }
+  clone.roughness=profile.roughness;
+  clone.metalness=profile.metalness;
+  clone.color.copy(targetColor);
   clone.needsUpdate=true;
   clonedMatCache.set(orig,clone);
   ownedMats.push(clone);
+  tunedMats.push({
+   mat:clone,
+   origRoughness:orig.roughness,
+   origMetalness:orig.metalness,
+   origColor,
+   targetRoughness:profile.roughness,
+   targetMetalness:profile.metalness,
+   targetColor,
+  });
   return clone;
+ }
+
+ function applyMaterialWeight(weight:number){
+  if(!config.materialTuning||!tunedMats.length)return;
+  const w=Math.max(0,Math.min(1,weight));
+  if(lastMatWeight>=0&&Math.abs(w-lastMatWeight)<0.002)return;
+  lastMatWeight=w;
+  for(const e of tunedMats){
+   e.mat.roughness=e.origRoughness+(e.targetRoughness-e.origRoughness)*w;
+   e.mat.metalness=e.origMetalness+(e.targetMetalness-e.origMetalness)*w;
+   e.mat.color.copy(e.origColor).lerp(e.targetColor,w);
+  }
  }
 
  function applyMaterialTuning(){
@@ -281,6 +329,7 @@ export function createFilmLook(
  function restoreMaterialTuning(){
   for(const s of savedMats)s.mesh.material=s.material;
   savedMats.length=0;
+  lastMatWeight=-1;
  }
 
  // ---- Soft contact shadows (AO decals, zero external assets) ----
@@ -462,31 +511,25 @@ export function createFilmLook(
  let shadowFrameCounter=0;
  let appElCache:HTMLElement|null|undefined;
  function getAppEl(){if(appElCache===undefined)appElCache=renderer.domElement.closest<HTMLElement>('.tw-app');return appElCache;}
- let lightsAppliedMode:'none'|'hero'|'ortho'='none';
+ let lastLightWeight=-1;
+ let lastEffectWeight=1;
  let disposed=false;
 
- function applyLightingMode(mode:'hero'|'ortho'){
-  if(mode===lightsAppliedMode)return;
-  lightsAppliedMode=mode;
-  if(mode==='hero'){
-   scene.environmentIntensity=HERO_ENV_INTENSITY;
-   if(keyLight){
-    keyLight.color.set('#ffebd0');
-    keyLight.intensity=3.6;
-   }
-   if(hemiLight){
-    hemiLight.intensity=1.18;
-   }
-   if(fillLight){
-    fillLight.color.set('#cce0ff');
-    fillLight.intensity=0.82;
-   }
-  }else{
-   scene.environmentIntensity=ORTHO_ENV_INTENSITY;
-   for(const s of savedLights){
-    s.light.intensity=s.intensity;
-    s.light.color.copy(s.color);
-   }
+ function applyLightingWeight(weight:number){
+  const w=Math.max(0,Math.min(1,weight));
+  if(lastLightWeight>=0&&Math.abs(w-lastLightWeight)<0.002)return;
+  lastLightWeight=w;
+  scene.environmentIntensity=ORTHO_ENV_INTENSITY+(HERO_ENV_INTENSITY-ORTHO_ENV_INTENSITY)*w;
+  if(keyLight&&savedKeyEntry){
+   keyLight.color.copy(savedKeyEntry.color).lerp(HERO_KEY_COLOR,w);
+   keyLight.intensity=savedKeyEntry.intensity+(HERO_KEY_INTENSITY-savedKeyEntry.intensity)*w;
+  }
+  if(hemiLight&&savedHemiEntry){
+   hemiLight.intensity=savedHemiEntry.intensity+(HERO_HEMI_INTENSITY-savedHemiEntry.intensity)*w;
+  }
+  if(fillLight&&savedFillEntry){
+   fillLight.color.copy(savedFillEntry.color).lerp(HERO_FILL_COLOR,w);
+   fillLight.intensity=savedFillEntry.intensity+(HERO_FILL_INTENSITY-savedFillEntry.intensity)*w;
   }
  }
 
@@ -543,24 +586,30 @@ export function createFilmLook(
   overlayOnlyFn?:()=>void,
  ){
   if(disposed)return;
+  const w=Math.max(0,Math.min(1,effectWeight));
+  lastEffectWeight=w;
   applyMaterialTuning();
-  applyLightingMode('hero');
+  applyMaterialWeight(w);
+  applyLightingWeight(w);
   contactGroup.visible=true;
   updateDynamicContacts(dynamicEntries);
 
-  // Subtle depth haze relative to camera-to-target distance so Beat 1 crane never fogs out.
+  // Subtle depth haze faded smoothly across the entire crane (zero cliff at handover).
   const camDist=Math.hypot(cam.position.x-target[0],cam.position.y-target[1],cam.position.z-target[2]);
-  const fogFade=Math.max(0,Math.min(1,(effectWeight-0.45)/0.55));
-  if(config.fog&&fogFade>0.01){
+  if(config.fog&&w>0.01){
    const distPad=Math.max(0,camDist-10);
-   heroFog.near=distPad+FOG_NEAR+(1-fogFade)*50;
-   heroFog.far=distPad+FOG_FAR+(1-fogFade)*180;
+   heroFog.near=distPad+FOG_NEAR+(1-w)*180;
+   heroFog.far=distPad+FOG_FAR+(1-w)*700;
    scene.fog=heroFog;
   }else{
    scene.fog=null;
   }
 
-  // Tune key shadow frustum around hero / crane target
+  // Tune key shadow frustum and fade shadow intensity smoothly to 0 across the crane.
+  const shadowsOn=config.dynamicShadows&&w>0.005;
+  if(keyLight){
+   keyLight.shadow.intensity=w;
+  }
   updateKeyShadowForHero(target,shadowSpan);
 
   // Enable BOTH static (layer 0) and dynamic (layer 1) so ONE render pass draws everything
@@ -570,46 +619,48 @@ export function createFilmLook(
   cam.layers.enable(1);
 
   renderer.getDrawingBufferSize(vigTarget);
-  const w=Math.max(1,Math.round(vigTarget.x));
-  const h=Math.max(1,Math.round(vigTarget.y));
+  const bw=Math.max(1,Math.round(vigTarget.x));
+  const bh=Math.max(1,Math.round(vigTarget.y));
 
   // Update shadow map cleanly every 2nd frame (always on jumps/span changes) to halve shadow GPU cost
   // while keeping dynamic forklift/worker shadows visually smooth at 30–60 FPS.
   const targetMoved=Number.isNaN(lastShadowTarget.x)||Math.hypot(target[0]-lastShadowTarget.x,target[2]-lastShadowTarget.z)>0.6||Math.abs(shadowSpan-lastShadowSpan)>2;
-  const updateShadow=config.dynamicShadows&&(targetMoved||(shadowFrameCounter++%2===0));
+  const updateShadow=shadowsOn&&(targetMoved||(shadowFrameCounter++%2===0));
   if(updateShadow){
    lastShadowTarget.set(target[0],target[1],target[2]);
    lastShadowSpan=shadowSpan;
   }
-  renderer.shadowMap.enabled=config.dynamicShadows;
+  renderer.shadowMap.enabled=shadowsOn;
   renderer.shadowMap.autoUpdate=false;
   renderer.shadowMap.needsUpdate=updateShadow;
 
   const showB=isBoxVisible(cam,warehouseBBox);
-  const comp=ensureComposer(scene,cam,w,h);
+  const comp=ensureComposer(scene,cam,bw,bh);
   const savedAutoClear=renderer.autoClear;
 
   // Drive zero-bandwidth CSS vignette when running the direct render path.
   const appEl=getAppEl();
   if(appEl){
-   appEl.style.setProperty('--film-vig',!comp&&config.vignette?String(Math.max(0,Math.min(1,effectWeight)).toFixed(3)):'0');
+   appEl.style.setProperty('--film-vig',!comp&&config.vignette?String(w.toFixed(3)):'0');
   }
 
   try{
    if(comp){
     if(vignettePass){
-     vignettePass.uniforms.darkness.value=0.24*effectWeight;
-     vignettePass.enabled=config.vignette&&effectWeight>0.01;
+     vignettePass.uniforms.darkness.value=0.24*w;
+     vignettePass.enabled=config.vignette&&w>0.01;
     }
     if(gtaoPass){
-     gtaoPass.blendIntensity=config.aoIntensity*Math.max(0.20,effectWeight);
+     gtaoPass.blendIntensity=config.aoIntensity*Math.max(0.20,w);
     }
     // Render A (static + dynamic) through composer (includes optional GTAO + vignette + output)
     comp.render();
     // Draw Warehouse B directly on top if visible (only during wide crane framing)
     if(showB&&renderBPass){
      renderer.shadowMap.needsUpdate=false;
+     if(keyLight)keyLight.shadow.intensity=0;
      renderBPass(cam);
+     if(keyLight)keyLight.shadow.intensity=w;
     }
     // Draw overlay cleanly on top without vignette/AO/fog blur (filmRing uses depthTest:false)
     renderer.autoClear=false;
@@ -621,7 +672,9 @@ export function createFilmLook(
     renderer.render(scene,cam);
     if(showB&&renderBPass){
      renderer.shadowMap.needsUpdate=false;
+     if(keyLight)keyLight.shadow.intensity=0;
      renderBPass(cam);
+     if(keyLight)keyLight.shadow.intensity=w;
     }
     renderer.autoClear=false;
     overlayOnlyFn?.();
@@ -639,8 +692,11 @@ export function createFilmLook(
 
  function prepareOrtho(){
   if(disposed)return;
+  lastEffectWeight=0;
   applyMaterialTuning();
-  applyLightingMode('ortho');
+  applyMaterialWeight(0);
+  applyLightingWeight(0);
+  if(keyLight)keyLight.shadow.intensity=1;
   scene.fog=null;
   contactGroup.visible=true;
   const appEl=getAppEl();
@@ -650,12 +706,12 @@ export function createFilmLook(
  function effectsState(inPerspective:boolean):FilmLookEffectsState{
   return {
    enabled:true,
-   shadows:true,
+   shadows:inPerspective?config.dynamicShadows&&lastEffectWeight>0.005:true,
    contactShadows:true,
    ao:inPerspective?config.aoMode:'none',
-   fog:inPerspective&&config.fog,
-   vignette:inPerspective&&config.vignette,
-   materialTuning:config.materialTuning,
+   fog:inPerspective&&config.fog&&lastEffectWeight>0.01,
+   vignette:inPerspective&&config.vignette&&lastEffectWeight>0.01,
+   materialTuning:config.materialTuning&&(inPerspective?lastEffectWeight>0.005:false),
   };
  }
 
@@ -678,13 +734,14 @@ export function createFilmLook(
   disposeComposer();
   restoreMaterialTuning();
   for(const m of ownedMats)m.dispose();
-  ownedMats.length=0;clonedMatCache.clear();
+  ownedMats.length=0;clonedMatCache.clear();tunedMats.length=0;
   for(const s of savedLights){
    s.light.intensity=s.intensity;
    s.light.color.copy(s.color);
   }
   if(savedKeyShadow){
    const kl=savedKeyShadow.light;
+   kl.shadow.intensity=1;
    if(kl.shadow.mapSize.x!==savedKeyShadow.mapSize.x||kl.shadow.mapSize.y!==savedKeyShadow.mapSize.y){
     kl.shadow.map?.dispose();
     kl.shadow.map=null;
