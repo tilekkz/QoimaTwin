@@ -695,6 +695,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   setFilmRing(pos:XYZ|null,alpha=1){filmRingPos=pos;filmRingAlpha=pos?Math.max(0,Math.min(1,alpha)):0;draw();},
   setHeroVehicle(id:string|null,v:Variant='A'){motion?.setHeroVehicle(id,v);version++;draw();},
   vehiclePose:(id:string,v:Variant='A')=>motion?.vehiclePose(v,t,id)??null,
+  actorPose:(id:string,v:Variant='A')=>motion?.actorPose(v,t,id)??null,
+  runTimeline:(v:Variant='A')=>motion?.runTimeline(v)??null,
   highlightZone,setGateTags,
    dispose(){lensRender=undefined;clearTimeout(sharpenTimer);cancelAnimationFrame(deferredDraw);clearMoveArcs();motion?.dispose();motion=undefined;inventory?.dispose();inventory=undefined;for(const[node,mask]of motionLights)node.layers.mask=mask;motionLights.clear();layout?.dispose();layout=undefined;for(const g of zoneEdgesB.values())g.dispose();zoneEdgesB.clear();for(const[id,z]of zones)if(zoneEdgesA.has(id))z.edge.geometry=zoneEdgesA.get(id)!;disposed=true;sizeObs?.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(frameReset);for(const c of [...caches,...turnCaches]){c.rt.depthTexture?.dispose();c.rt.dispose();}caches.length=0;turnCaches.length=0;for(const x of owned)x.dispose();warmTarget.dispose();sky.dispose();overlay.clear();layer.replaceChildren();if(ctx)apply('A');},
  };

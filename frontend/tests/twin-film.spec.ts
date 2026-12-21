@@ -1,6 +1,51 @@
 import { test, expect, type Page } from '@playwright/test';
+import { existsSync, readFileSync } from 'node:fs';
 
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
+const dirA = new URL('./fixtures/coordinator-run/', import.meta.url);
+const dirB = new URL('./fixtures/coordinator-run-b/', import.meta.url);
+const RUN_A = (JSON.parse(readFileSync(new URL('backend-kpis.json', dirA), 'utf8')) as { run_id: string }).run_id;
+const RUN_B = (JSON.parse(readFileSync(new URL('backend-kpis.json', dirB), 'utf8')) as { run_id: string }).run_id;
+
+async function routeFixture(page: Page, runId: string, dir: URL): Promise<void> {
+  await page.route(`**/api/v3/coordinator-runs/${runId}**`, (route) => {
+    const rest = new URL(route.request().url()).pathname.split(runId)[1];
+    const p =
+      rest === ''
+        ? 'status.json'
+        : rest === '/manifest'
+          ? 'manifest.json'
+          : rest === '/checkpoint'
+            ? 'checkpoint.json'
+            : rest.startsWith('/files/')
+              ? `files/${rest.slice(7)}.json`
+              : '';
+    return p && existsSync(new URL('api/' + p, dir))
+      ? route.fulfill({ contentType: 'application/json', body: readFileSync(new URL('api/' + p, dir)) })
+      : route.fulfill({ status: 404, body: '{}' });
+  });
+}
+
+function fmtMin(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return '—';
+  const abs = Math.abs(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sign = v < 0 && /[1-9]/.test(abs) ? '−' : '';
+  return `${sign}${abs} мин`;
+}
+
+function fmtDeltaMin(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return '—';
+  const abs = Math.abs(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (!/[1-9]/.test(abs)) return `${abs} мин`;
+  return `${v > 0 ? '+' : '−'}${abs} мин`;
+}
+
+function fmtDeltaPct(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return '—';
+  const abs = (Math.abs(v) * 100).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (!/[1-9]/.test(abs)) return `${abs} %`;
+  return `${v > 0 ? '+' : '−'}${abs} %`;
+}
 
 async function waitTwinReady(page: Page) {
   await page.waitForFunction(
@@ -144,6 +189,111 @@ test('keyboard controls advance data-film-beat, toggle UI with H, and pause/resu
   const afterResume = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot().playing);
   expect(afterResume).toBe(beforePause);
 
+  expect(errors).toEqual([]);
+});
+
+test('title overlay is visible on beat 0 load and fades out cleanly', async ({ page }) => {
+  test.slow(!!process.env.CI, 'software WebGL on CI');
+  const errors = trackErrors(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/twin-v3.html?film=1&beat=0`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+
+  const app = page.locator('#twin');
+  await expect(app).toHaveAttribute('data-film-title', 'visible');
+  await expect(page.locator('.tw-film-title-name')).toHaveText('QoimaTwin');
+  await expect(page.locator('.tw-film-title-sub')).toHaveText('Цифровой двойник склада');
+  const snapStart = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  expect(snapStart.film.titleVisible).toBe(true);
+
+  await expect(app).toHaveAttribute('data-film-title', 'hidden', { timeout: 15_000 });
+  const snapEnd = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  expect(snapEnd.film.titleVisible).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test('demo beat 6 shows calm outro card labelled «демонстрация» with shift summary numbers', async ({ page }) => {
+  test.slow(!!process.env.CI, 'software WebGL on CI');
+  const errors = trackErrors(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/twin-v3.html?film=1&beat=6`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+
+  const app = page.locator('#twin');
+  await expect(app).toHaveAttribute('data-film-beat', '6');
+  await expect(app).toHaveAttribute('data-film-ui', 'hidden');
+  await expect(page.locator('.tw-film-outro')).toBeVisible();
+  await expect(page.locator('.tw-film-outro-badge')).toHaveText('демонстрация');
+  await expect(page.locator('.tw-film-outro-badge')).toHaveAttribute('data-source', 'demo');
+
+  const snap = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  expect(snap.film.outroVisible).toBe(true);
+  expect(snap.film.runMode).toBe(false);
+
+  const sA = snap.warehouse_motion.A.summary;
+  const sB = snap.warehouse_motion.B.summary;
+  for (const key of ['movements_done', 'tasks_waiting', 'late_orders', 'workers_waiting'] as const) {
+    const row = page.locator(`[data-outro-row="${key}"]`);
+    await expect(row.locator('[data-outro-cell="A"]')).toHaveText(sA[key].toLocaleString('ru-RU'));
+    await expect(row.locator('[data-outro-cell="B"]')).toHaveText(sB[key].toLocaleString('ru-RU'));
+  }
+  expect(errors).toEqual([]);
+});
+
+test('dual-run film mode follows a real actor, shows «Расчёт» on beat 2, and matches run_compare on beat 6', async ({ page }) => {
+  test.slow(!!process.env.CI, 'software WebGL on CI');
+  const errors = trackErrors(page);
+
+  await routeFixture(page, RUN_A, dirA);
+  await routeFixture(page, RUN_B, dirB);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${baseURL}/twin-v3.html?film=1&run=${RUN_A}&runB=${RUN_B}&beat=0`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+
+  const snap0 = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  expect(snap0.source_kind).toBe('coordinator_run');
+  expect(snap0.film.runMode).toBe(true);
+  expect(snap0.film.dualRun).toBe(true);
+  expect(snap0.film.heroVehicle).toBeNull();
+  expect(snap0.film.usingPerspective).toBe(true);
+  const actorsA = snap0.run_compare.actors.A as { id: string; moving: boolean }[];
+  expect(actorsA.map((a) => a.id)).toContain(snap0.film.heroActor);
+  expect(actorsA.find((a) => a.id === snap0.film.heroActor)?.moving).toBe(true);
+
+  // Beat 2: real run panels visible, no demo Control Tower or motion nav
+  await page.goto(`${baseURL}/twin-v3.html?film=1&run=${RUN_A}&runB=${RUN_B}&beat=2`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+  await expect(page.locator('#twin')).toHaveAttribute('data-film-beat', '2');
+  await expect(page.locator('#tw-source-chip')).toHaveText('Расчёт');
+  await expect(page.locator('[data-qoima-source]')).toHaveAttribute('data-qoima-source', 'run');
+  await expect(page.locator('#tw-shift')).toBeVisible();
+  await expect(page.locator('#tw-ct-btn')).toBeHidden();
+  await expect(page.locator('.tw-motion-nav')).toBeHidden();
+
+  // Beat 6: outro card values match snapshot.run_compare exactly
+  await page.goto(`${baseURL}/twin-v3.html?film=1&run=${RUN_A}&runB=${RUN_B}&beat=6`, { waitUntil: 'load' });
+  await waitTwinReady(page);
+  await expect(page.locator('#twin')).toHaveAttribute('data-film-beat', '6');
+  await expect(page.locator('.tw-film-outro')).toBeVisible();
+  await expect(page.locator('.tw-film-outro-badge')).toHaveText('Расчёт');
+  await expect(page.locator('.tw-film-outro-badge')).toHaveAttribute('data-source', 'run');
+
+  const snap6 = await page.evaluate(() => (window as any).__QOIMA_TWIN_V3__.snapshot());
+  for (const key of ['cycle_mean', 'cycle_p95'] as const) {
+    const cmpRow = snap6.run_compare[key];
+    const row = page.locator(`[data-outro-row="${key}"]`);
+    await expect(row.locator('[data-outro-cell="A"]')).toHaveText(fmtMin(cmpRow.A));
+    await expect(row.locator('[data-outro-cell="B"]')).toHaveText(fmtMin(cmpRow.B));
+    await expect(row.locator('[data-outro-cell="delta"]')).toHaveText(fmtDeltaMin(cmpRow.delta));
+    await expect(row.locator('[data-outro-cell="deltaPct"]')).toHaveText(fmtDeltaPct(cmpRow.delta_pct));
+  }
+  await expect(page.locator('.tw-film-outro-foot')).toHaveAttribute(
+    'data-comparable',
+    String(snap6.run_compare.comparable),
+  );
   expect(errors).toEqual([]);
 });
 

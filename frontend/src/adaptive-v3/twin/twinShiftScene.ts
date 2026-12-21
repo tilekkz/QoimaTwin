@@ -168,6 +168,15 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
   const veh=f.vehicles.find(x=>x.id===id);
   return veh?{x:veh.x,y:veh.y,z:veh.z,yaw:veh.yaw,moving:veh.moving,loaded:veh.loaded,waiting:veh.waiting,phase:veh.phase}:null;
  }
+ function actorPose(v:Variant,time:number,id:string){
+  const isRun=inRunMode(),tl=runs[v];
+  const f=isRun?(tl?tl.sample(Math.min(time,tl.horizon_s)):emptyFrame):generator.sample(v,time);
+  const w=f.workers.find(x=>x.id===id);
+  if(!w)return null;
+  const active=!isRun&&automation&&v==='B'?robots:undefined;
+  const p=active?.workerAt(w,time)??w;
+  return {x:p.x,y:p.y,z:p.z,yaw:p.yaw,moving:p.moving,loaded:p.loaded,waiting:p.waiting,phase:p.phase,cart:p.cart};
+ }
  scene.add(root);root.updateWorldMatrix(true,true);
  const base=new THREE.Matrix4();
  function apply(v:Variant,t:number){
@@ -255,7 +264,7 @@ export function createTwinShiftScene(scene:THREE.Scene,bundle:WarehouseBundle,po
  function setRun(next:CoordinatorTimeline|undefined,v:Variant='A'){if(disposed)return;if(next)runs[v]=next;else delete runs[v];apply(variant,at);}
  function dispose(){if(disposed)return;disposed=true;robotsBuild?.abort();dispatchBuild?.abort();robotsReady.clear();robotScene?.dispose();heroRig?.removeFromParent();heroRig=undefined;heroLoad=undefined;heroWheels.length=0;root.removeFromParent();for(const s of saved)s.node.visible=s.visible;for(const b of batches)b.mesh.dispose();for(const o of owned)o.dispose();}
  if(!runMode){buildRobots();buildDispatcher();}
- return {apply,actorPosition,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,setHeroVehicle,vehiclePose,
+ return {apply,actorPosition,actorPose,workers,setPlan,snapshot,setView,setAutomation,setRun,setRunMode,hasRun:inRunMode,runTimeline:(v:Variant='A')=>runs[v]??null,setHeroVehicle,vehiclePose,
   runSummary:(t:number,v:Variant='A')=>{const tl=runs[v];if(!tl)return null;return {run_id:tl.run_id,horizon_s:tl.horizon_s,beyond_horizon:t>tl.horizon_s,...tl.sample(Math.min(t,tl.horizon_s)).summary};},
   runFrame:(t:number,v:Variant='A')=>{const tl=runs[v];return tl?tl.sample(Math.min(t,tl.horizon_s)):null;},
   robotsReady:()=>!!robots,onRobotsReady:(f:()=>void)=>{robotsReady.add(f);return ()=>robotsReady.delete(f);},

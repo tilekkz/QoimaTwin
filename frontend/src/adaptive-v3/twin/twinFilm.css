@@ -10,7 +10,7 @@ body[data-film="1"]{
  max-width:100vw;
 }
 
-/* Hide cursor cleanly whenever film UI is hidden (Beats 0–1 or H toggle). */
+/* Hide cursor cleanly whenever film UI is hidden (Beats 0–1, Beat 6 outro, or H toggle). */
 body[data-film="1"][data-film-ui="hidden"],
 body[data-film="1"][data-film-ui="hidden"] *{
  cursor:none!important;
@@ -56,12 +56,14 @@ body[data-film="1"][data-film-instant="true"] header.qs-bar,
 .tw-app[data-film="1"][data-film-instant="true"] .tw-sheet-right,
 .tw-app[data-film="1"][data-film-instant="true"] .tw-dock,
 .tw-app[data-film="1"][data-film-instant="true"] #tw-layer,
-.tw-app[data-film="1"][data-film-instant="true"] .warehouse-magnifier-toggle{
+.tw-app[data-film="1"][data-film-instant="true"] .warehouse-magnifier-toggle,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-film-title,
+.tw-app[data-film="1"][data-film-instant="true"] .tw-film-outro{
  transition-duration:0s!important;
  transition-delay:0s!important;
 }
 
-/* Hidden UI state (Beat 0, Beat 1, or H toggle off). */
+/* Hidden UI state (Beat 0, Beat 1, Beat 6 outro, or H toggle off). */
 body[data-film="1"][data-film-ui="hidden"] header.qs-bar,
 .tw-app[data-film="1"][data-film-ui="hidden"] .tw-tl,
 .tw-app[data-film="1"][data-film-ui="hidden"] .tw-tr,
@@ -130,7 +132,7 @@ body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
  transition:opacity 180ms var(--out) 0ms,visibility 0s 180ms;
 }
 
-/* Beat 3: emphasise the KPI / Control Tower panel cleanly without inventing data. */
+/* Beat 3 (demo): emphasise the KPI / Control Tower panel cleanly without inventing data. */
 .tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="control-tower"] #tw-ct[data-open="true"] .tw-ct-card{
  border-color:rgba(14,128,118,.34);
  box-shadow:0 2px 6px rgba(14,128,118,.1),0 18px 40px -12px rgba(14,128,118,.26),inset 0 1px 0 rgba(255,255,255,.95);
@@ -143,6 +145,254 @@ body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
 
 .tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="control-tower"] .tw-motion-nav{
  opacity:.45;
+}
+
+/* Beat 3 (run mode): emphasise the real run KPI card (#tw-shift). */
+.tw-app[data-film="1"][data-film-ui="visible"][data-film-focus="shift"] #tw-shift{
+ border-color:rgba(14,128,118,.52);
+ box-shadow:0 0 0 2px rgba(14,128,118,.14),0 20px 44px -12px rgba(14,128,118,.26),inset 0 1px 0 rgba(255,255,255,.95);
+}
+
+/* Minimal title overlay during the first 2 s of Beat 0. */
+.tw-app[data-film="1"] .tw-film-title{
+ position:absolute;
+ left:clamp(28px,4vw,64px);
+ bottom:clamp(28px,4.5vh,58px);
+ z-index:12;
+ pointer-events:none;
+ display:grid;
+ gap:4px;
+ padding:16px 24px 18px;
+ border-radius:20px;
+ background:rgba(250,252,251,.78);
+ -webkit-backdrop-filter:blur(22px) saturate(1.4);
+ backdrop-filter:blur(22px) saturate(1.4);
+ border:1px solid var(--glass-line);
+ box-shadow:0 1px 2px rgba(16,32,30,.05),0 18px 40px -16px rgba(16,32,30,.26),inset 0 1px 0 rgba(255,255,255,.92);
+ opacity:0;
+ visibility:hidden;
+ transform:translateY(8px);
+ transition:opacity 520ms var(--out),transform 560ms var(--spring),visibility 0s 520ms;
+}
+
+.tw-app[data-film="1"][data-film-title="visible"] .tw-film-title{
+ opacity:1;
+ visibility:visible;
+ transform:translateY(0);
+ transition:opacity 420ms var(--out),transform 520ms var(--spring),visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] .tw-film-title-name{
+ margin:0;
+ font:700 clamp(28px,3.2vw,42px)/1.05 var(--display);
+ letter-spacing:-.028em;
+ color:var(--ink);
+}
+
+.tw-app[data-film="1"] .tw-film-title-sub{
+ margin:0;
+ font:500 clamp(13px,1.15vw,16px)/1.35 var(--ui);
+ color:var(--muted);
+ letter-spacing:.01em;
+}
+
+/* Final Beat 6 («Итог»): calm centred card over the dimmed overview. */
+.tw-app[data-film="1"] .tw-film-outro{
+ position:absolute;
+ inset:0;
+ z-index:11;
+ display:grid;
+ place-items:center;
+ padding:24px;
+ background:rgba(233,239,236,.58);
+ -webkit-backdrop-filter:blur(8px) saturate(1.1);
+ backdrop-filter:blur(8px) saturate(1.1);
+ opacity:0;
+ visibility:hidden;
+ pointer-events:none;
+ transition:opacity 460ms var(--out),visibility 0s 460ms;
+}
+
+.tw-app[data-film="1"][data-film-beat="6"] .tw-film-outro{
+ opacity:1;
+ visibility:visible;
+ pointer-events:auto;
+ transition:opacity 520ms var(--out),visibility 0s 0ms;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-card{
+ width:min(580px,100%);
+ padding:28px 32px 26px;
+ border-radius:26px;
+ background:rgba(250,252,251,.9);
+ -webkit-backdrop-filter:blur(26px) saturate(1.4);
+ backdrop-filter:blur(26px) saturate(1.4);
+ border:1px solid var(--glass-line);
+ box-shadow:0 1px 2px rgba(16,32,30,.05),0 24px 56px -18px rgba(16,32,30,.28),inset 0 1px 0 rgba(255,255,255,.95);
+ display:grid;
+ gap:18px;
+ transform:translateY(12px) scale(.985);
+ transition:transform 580ms var(--spring);
+}
+
+.tw-app[data-film="1"][data-film-beat="6"] .tw-film-outro-card{
+ transform:translateY(0) scale(1);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-head{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:12px;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-eyebrow{
+ font:650 11.5px/1 var(--ui);
+ letter-spacing:.08em;
+ text-transform:uppercase;
+ color:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-badge{
+ display:inline-flex;
+ align-items:center;
+ gap:6px;
+ height:26px;
+ padding:0 11px;
+ border-radius:999px;
+ font:600 11.5px/1 var(--ui);
+ letter-spacing:.01em;
+ color:#0B6B63;
+ background:var(--accent-soft);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-badge[data-source="demo"]{
+ color:#7A5600;
+ background:rgba(229,160,13,.15);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-title{
+ margin:0;
+ font:700 24px/1.15 var(--display);
+ letter-spacing:-.02em;
+ color:var(--ink);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-sub{
+ margin:4px 0 0;
+ font:500 12.5px/1.4 var(--mono);
+ color:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table{
+ width:100%;
+ border-collapse:collapse;
+ font-size:13.5px;
+ font-variant-numeric:tabular-nums;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table th{
+ padding:0 8px 10px;
+ text-align:right;
+ font:600 11px/1.2 var(--ui);
+ letter-spacing:.04em;
+ text-transform:uppercase;
+ color:var(--muted);
+ border-bottom:1px solid var(--hair);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table th:first-child,
+.tw-app[data-film="1"] .tw-film-outro-table td:first-child{
+ padding-left:0;
+ text-align:left;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table th:last-child,
+.tw-app[data-film="1"] .tw-film-outro-table td:last-child{
+ padding-right:0;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table td{
+ padding:12px 8px;
+ text-align:right;
+ border-bottom:1px solid var(--hair);
+ color:var(--ink);
+ white-space:nowrap;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table tbody tr:last-child td{
+ border-bottom:0;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table td:first-child{
+ font-weight:500;
+ white-space:normal;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table td[data-sentiment="better"]{
+ color:#1F6B47;
+ font-weight:600;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table td[data-sentiment="worse"]{
+ color:#B42F33;
+ font-weight:600;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-table td[data-muted="true"]{
+ color:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-foot{
+ margin:0;
+ padding-top:12px;
+ border-top:1px solid var(--hair);
+ display:flex;
+ align-items:center;
+ gap:8px;
+ font:500 12.5px/1.45 var(--ui);
+ color:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-dot{
+ width:7px;
+ height:7px;
+ border-radius:50%;
+ flex:none;
+ background:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-foot[data-comparable="true"] .tw-film-outro-dot{
+ background:var(--ok);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-foot[data-comparable="false"] .tw-film-outro-dot{
+ background:var(--warn);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-kv{
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+ gap:10px;
+ margin:0;
+}
+
+.tw-app[data-film="1"] .tw-film-outro-kv div{
+ padding:12px 14px;
+ border-radius:16px;
+ background:rgba(28,42,40,.04);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-kv dt{
+ font:500 11.5px/1.3 var(--ui);
+ color:var(--muted);
+}
+
+.tw-app[data-film="1"] .tw-film-outro-kv dd{
+ margin:4px 0 0;
+ font:700 20px/1.15 var(--display);
+ font-variant-numeric:tabular-nums;
+ color:var(--ink);
 }
 
 /* Keep generous unobstructed warehouse centre at 1440x900 when both side panels are open (Beat 2). */
@@ -166,7 +416,10 @@ body[data-film="1"][data-film-ui="hidden"] .warehouse-magnifier-lens{
  .tw-app[data-film="1"] .tw-sheet-left,
  .tw-app[data-film="1"] .tw-sheet-right,
  .tw-app[data-film="1"] .tw-dock,
- .tw-app[data-film="1"] #tw-layer{
+ .tw-app[data-film="1"] #tw-layer,
+ .tw-app[data-film="1"] .tw-film-title,
+ .tw-app[data-film="1"] .tw-film-outro,
+ .tw-app[data-film="1"] .tw-film-outro-card{
   transition-duration:.01ms!important;
   transition-delay:0s!important;
  }

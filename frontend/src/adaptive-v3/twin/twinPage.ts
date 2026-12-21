@@ -831,9 +831,34 @@ async function load(){
    const policy=await validateRoutePolicy(await readLocal('/data/v3/route-policy-v3.json',owned.signal),data);
    const motion=createTwinShiftScene(world,data,policy,layoutEnabled?layoutCandidate:null,layoutEnabled?layoutAccess:null,{runMode:isDualRun});
    if(token!==serial||twin!==tw||scene!==sc){motion.dispose();return;}
-   tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});motionReady=true;syncAutomation();seek(t);void loadRun(tw,data);controlTower?.refresh(true);setPlaying(playing);
+   tw.setMotion(motion);tw.onRobotsReady(()=>{shiftUiSecond=-1;renderShift();controlTower?.refresh(true);});syncAutomation();seek(t);
+   if(filmBoot.active&&runId){
+    await loadRun(tw,data);
+    if(token!==serial||twin!==tw||scene!==sc)return;
+   }else{
+    void loadRun(tw,data);
+   }
   if(filmBoot.active){
-   film=createFilmController({app,host,scene:sc,twin:tw,controlTower,setSheet,setPop,setSearch,setPlan,select,endPresent,seek,setSpeed,setPlaying,isPlaying:()=>playing,fly,stopCamera:()=>{nav?.stop();cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;},overview,layoutPanels,isReducedMotion:()=>reduced.matches,isReady:()=>phase==='ready'&&motionReady},filmBoot);
+   const filmRunActive=isDualRun||(runState==='ready');
+   if(filmRunActive&&!isDualRun)for(const el of $$('.tw-copyseg,#tw-ct-btn,.tw-motion-nav'))el.hidden=true;
+   const convNodes=(data.layout.data.conveyor as {nodes:{world_pos:XYZ}[]}).nodes;
+   const conveyorCenter:XYZ=convNodes.length
+    ?[convNodes.reduce((s,n)=>s+n.world_pos[0],0)/convNodes.length,0,convNodes.reduce((s,n)=>s+n.world_pos[2],0)/convNodes.length]
+    :[92,0,4.2];
+   film=createFilmController({
+    app,host,scene:sc,twin:tw,controlTower:filmRunActive?undefined:controlTower,
+    isRunMode:()=>isDualRun||runState==='ready',
+    isDualRun,
+    runIds:{A:runId,B:runBId},
+    getRunCompare:()=>runCompare,
+    getRunSummary:(v='A')=>tw.runSummary(v),
+    getShiftSummary:(v='A')=>tw.shiftSummary(v),
+    getModules:()=>data.layout.modules,
+    getConveyorCenter:()=>conveyorCenter,
+    setSheet,setPop,setSearch,setPlan,select,endPresent,seek,setSpeed,setPlaying,isPlaying:()=>playing,fly,
+    stopCamera:()=>{nav?.stop();cancelAnimationFrame(flyRaf);flyRaf=0;flyTarget=null;},
+    overview,layoutPanels,isReducedMotion:()=>reduced.matches,isReady:()=>phase==='ready'&&motionReady,
+   },filmBoot);
   }else{
    // Start page link «Режим защиты» opens straight into the walk-through.
    if(new URL(location.href).searchParams.get('present')==='1')goStep(0);
@@ -842,6 +867,7 @@ async function load(){
    // Other pages link here with ?select=<worker or cargo ID> (and copy=B): open with it selected and framed.
    {const q=new URL(location.href).searchParams,id=q.get('select'),kind=!id?null:data.registry.workers.some(w=>w.actor_id===id)?'actor':data.fixture.inputs.initial_stock.some(h=>h.handling_unit_id===id)?'HU':null;if(id&&kind)select(id,kind,q.get('copy')==='B'?'B':'A');}
   }
+  motionReady=true;controlTower?.refresh(true);setPlaying(playing);
   updateLayoutControls();
  }catch(error){
   if(token!==serial)return;const aborted=owned.signal.aborted;owned.abort();disposeAll();

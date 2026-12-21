@@ -136,6 +136,12 @@ export function createCoordinatorTimeline(run:CoordinatorRunData,geo:Coordinator
   return frame;
  }
  const lastS=Math.ceil(last/TICKS_PER_S),horizonS=run.horizon_tick?Math.ceil(run.horizon_tick/TICKS_PER_S):lastS;
- return {run_id:run.run_id,horizon_s:horizonS,last_event_s:lastS,actors:actors.map(w=>({actor_id:w.actor_id,start_node:w.node})),sample,source_kind:'coordinator_run' as const};
+ const moving_segments=actors.flatMap(w=>{
+  const role=geo.roles.get(w.actor_id)??ROLE_BY_PREFIX[w.actor_id[0]]??'picker';
+  return (ops.get(w.actor_id)??[]).filter(o=>o.path!==null&&o.end>o.start).map(o=>({
+   actor_id:w.actor_id,role,start_s:o.start/TICKS_PER_S,end_s:o.end/TICKS_PER_S,hasCart:!!o.cart,loaded:!!o.carrying,kind:o.kind,
+  }));
+ });
+ return {run_id:run.run_id,horizon_s:horizonS,last_event_s:lastS,actors:actors.map(w=>({actor_id:w.actor_id,start_node:w.node})),moving_segments,sample,source_kind:'coordinator_run' as const};
 }
 export type CoordinatorTimeline=ReturnType<typeof createCoordinatorTimeline>;
