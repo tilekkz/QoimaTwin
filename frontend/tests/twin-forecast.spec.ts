@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {forecastCountdown,openForecasts} from '../src/adaptive-v3/twin/twinForecast';
 import type {DispatchAlert} from '../src/adaptive-v3/twin/twinDispatcher';
 
-const base=process.env.QOIMA_TEST_BASE_URL??'http://127.0.0.1:5173';
+const base=process.env.QOIMA_TEST_BASE_URL??'http://127.0.0.1:4173';
 const alert=(id:string,status:DispatchAlert['status'],predicted_at_s:number|null)=>({id,status,predicted_at_s}) as DispatchAlert;
 
 test('only open warnings are shown, nearest first, and an unknown time is never a number',()=>{
