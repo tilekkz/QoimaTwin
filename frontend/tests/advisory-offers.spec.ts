@@ -253,7 +253,7 @@ test('1. unit: parses real evaluated-noop and infeasible-occupied fixtures with 
   expect(formatRawTicks(noopEval.cost!.net_saving_ticks)).toBe('-55360003');
   expect(formatSecondsFromTicks(noopEval.cost!.net_saving_ticks, { signed: true })).toBe('−55,360 с');
   expect(canConfirmEvaluation(noop, noopEval)).toBe(false);
-  expect(confirmDisabledReason(noop, noopEval)).toBe('Система не рекомендует перенос: NET_COST_NOT_BETTER');
+  expect(confirmDisabledReason(noop, noopEval)).toBe('Система не рекомендует перенос: перенос займёт больше времени, чем сэкономит (NET_COST_NOT_BETTER)');
   expect(() => createDecisionEntry(noop, 0, 'confirmed', 'should fail')).toThrow(
     'CONFIRM_NOT_ALLOWED_NOT_SELECTED',
   );
@@ -269,7 +269,7 @@ test('1. unit: parses real evaluated-noop and infeasible-occupied fixtures with 
   expect(infEval.status).toBe('infeasible');
   expect(infEval.reasons).toEqual(['TARGET_OCCUPIED']);
   expect(infEval.cost).toBeNull();
-  expect(evaluationNullReason(infEval)).toBe('TARGET_OCCUPIED');
+  expect(evaluationNullReason(infEval)).toBe('ячейка назначения занята (TARGET_OCCUPIED)');
   expect(formatSecondsFromTicks(infEval.cost)).toBe('—');
   expect(canConfirmEvaluation(inf, infEval)).toBe(false);
   expect(confirmDisabledReason(inf, infEval)).toContain('TARGET_OCCUPIED');
@@ -418,7 +418,7 @@ test('4. browser e2e: real evaluated-noop and infeasible-occupied fixtures rende
   await expect(noopCard.locator('button[data-action="confirmed"]')).toBeDisabled();
   await expect(noopCard.locator('button[data-action="rejected"]')).toBeEnabled();
   await expect(noopCard.locator('[data-confirm-disabled-reason]')).toContainText(
-    'Система не рекомендует перенос: NET_COST_NOT_BETTER',
+    'Система не рекомендует перенос: перенос займёт больше времени, чем сэкономит (NET_COST_NOT_BETTER)',
   );
 
   // Case B: real infeasible-occupied -> cost cells show "—" + TARGET_OCCUPIED, Confirm disabled

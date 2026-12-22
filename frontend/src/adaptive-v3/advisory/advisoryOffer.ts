@@ -422,14 +422,14 @@ export function confirmDisabledReason(loaded: LoadedOfferPlan, ev: PlacementEval
     return `Система не рекомендует перенос (${ev.status}): ${evaluationNullReason(ev)}`;
   }
   if (loaded.result.status !== 'planned' || loaded.decision.no_op || loaded.decision.selected === null) {
-    const code = ev.reasons.length > 0 ? ev.reasons.join(', ') : loaded.result.selection_reason;
+    const code = (ev.reasons.length > 0 ? ev.reasons : [loaded.result.selection_reason]).map(reasonText).join(', ');
     return `Система не рекомендует перенос: ${code}`;
   }
   return 'Система не рекомендует этот перенос: кандидат не выбран планом';
 }
 
 export function evaluationNullReason(ev: PlacementEvaluation): string {
-  return ev.reasons.length > 0 ? ev.reasons.join(', ') : 'причина не указана бэкендом';
+  return ev.reasons.length > 0 ? ev.reasons.map(reasonText).join(', ') : 'причина не указана бэкендом';
 }
 
 export function rationalPairValue(pair: RationalPair | null | undefined): number | null {
@@ -475,9 +475,24 @@ export function formatRawTicks(ticks: number | null | undefined): string {
 }
 
 export function planStatusLabel(status: OfferPlanStatus): string {
-  if (status === 'planned') return 'planned · найдено улучшение';
-  if (status === 'infeasible') return 'infeasible · недопустимо';
-  return 'no-op · без перемещения';
+  if (status === 'planned') return 'Есть выгодный перенос';
+  if (status === 'infeasible') return 'Перенос невозможен';
+  return 'Переносить не нужно';
+}
+
+const REASON_RU: Record<string, string> = {
+  NET_COST_IMPROVEMENT: 'экономия больше затрат на перенос',
+  NET_COST_NOT_BETTER: 'перенос займёт больше времени, чем сэкономит',
+  TARGET_OCCUPIED: 'ячейка назначения занята',
+  TARGET_OR_RECEIPT_SLOT_RESERVED: 'ячейка назначения зарезервирована',
+  MANUAL_ACTOR_MASS_LIMIT: 'груз слишком тяжёлый для ручного переноса',
+  HANDLER_UNAVAILABLE: 'нет свободного исполнителя',
+  MISSING_DIRECTED_ROUTE: 'нет маршрута до ячейки',
+  NO_CANDIDATE: 'подходящих перемещений нет',
+};
+/** Plain words first, the backend's own code after them; an unknown code is shown as it is. */
+export function reasonText(code: string): string {
+  return REASON_RU[code] ? `${REASON_RU[code]} (${code})` : code;
 }
 
 export function evaluationStatusLabel(status: EvaluationStatus): string {

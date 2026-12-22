@@ -24,6 +24,7 @@ import {
   loadOfferPlan,
   parseStoredDecisions,
   planStatusLabel,
+  reasonText,
   type AdvisoryDecisionAction,
   type AdvisoryDecisionEntry,
   type LoadedOfferPlan,
@@ -125,7 +126,7 @@ async function loadPlan(rawId: string): Promise<void> {
 
     const hashNote = loaded.sha256Verified ? 'sha256 decision.json подтверждён' : 'plan_id сверен с files[]';
     setStatus(
-      `Загружен план ${trimmed.slice(0, 12)}… · статус: ${loaded.result.status} (${loaded.result.selection_reason}) · ${hashNote}.`,
+      `Загружен план ${trimmed.slice(0, 12)}… · ${planStatusLabel(loaded.result.status).toLowerCase()}: ${reasonText(loaded.result.selection_reason)} · ${hashNote}.`,
       'ok',
     );
   } catch (err) {
@@ -248,7 +249,7 @@ function renderEvaluationCard(loaded: LoadedOfferPlan, ev: PlacementEvaluation, 
     </dl>
 
     <ul class="adv-reason-list" aria-label="Причины бэкенда">
-      ${ev.reasons.map((r) => `<li data-backend-reason="${esc(r)}">${esc(r)}</li>`).join('')}
+      ${ev.reasons.map((r) => `<li data-backend-reason="${esc(r)}">${esc(reasonText(r))}</li>`).join('')}
     </ul>
 
     <div class="adv-table-wrap">
@@ -315,7 +316,7 @@ function renderPlan(loaded: LoadedOfferPlan): void {
   $('adv-sub-status').textContent = planStatusLabel(r.status);
 
   $('adv-val-reason').textContent = r.selection_reason;
-  $('adv-sub-reason').textContent = d.no_op ? 'no_op: true (перемещение не выбрано)' : 'no_op: false (выбран кандидат)';
+  $('adv-sub-reason').textContent = reasonText(r.selection_reason).replace(` (${r.selection_reason})`, '');
 
   $('adv-val-unallocated').textContent = String(r.unallocated_offers);
   $('adv-sub-unallocated').textContent = 'не обеспечено исходным остатком';
@@ -327,7 +328,7 @@ function renderPlan(loaded: LoadedOfferPlan): void {
 
   const pill = $('adv-plan-pill');
   pill.dataset.kind = r.status;
-  pill.textContent = `${r.status} · ${r.selection_reason}`;
+  pill.textContent = planStatusLabel(r.status);
 
   const list = $('adv-eval-list');
   if (d.evaluations.length === 0) {
