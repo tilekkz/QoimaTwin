@@ -3,6 +3,8 @@
  * Stores the active session in sessionStorage only (never localStorage) and never
  * logs or renders the raw access_token.
  */
+import { samplePath } from './samples';
+
 export const SESSION_STORAGE_KEY = 'qoima.v3.auth.v1';
 export const DEFAULT_NEXT = 'home-v3.html';
 
@@ -149,13 +151,7 @@ function isOnLoginPage(): boolean {
   return location.pathname === '/login-v3.html' || location.pathname.endsWith('/login-v3.html');
 }
 
-/**
- * Authenticated fetch wrapper for /api/v3/* calls.
- * Adds Authorization: Bearer <token> when a non-expired session exists.
- * On 401 from any /api/v3/* path other than login, clears the session and redirects
- * to login-v3.html?next=<current relative path+query>.
- */
-export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function authorizedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const session = currentSession();
   let res: Response;
   if (session) {
@@ -170,7 +166,29 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     res = init !== undefined ? await fetch(input, init) : await fetch(input);
   }
 
+  // A proxy in front of a stopped backend answers 502/504; for the page that is the same as no connection.
+  if (res.status === 502 || res.status === 504) throw new Error('API недоступен');
+  return res;
+}
+
+/**
+ * Authenticated fetch wrapper for /api/v3/* calls.
+ * Adds Authorization: Bearer <token> when a non-expired session exists.
+ * On 401 from any /api/v3/* path other than login, clears the session and redirects
+ * to login-v3.html?next=<current relative path+query>.
+ * Reads of a stored example fall back to its static copy when the API is down or does not have it.
+ */
+export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const pathname = resolvePathname(input);
+  const sample = (init?.method ?? 'GET') === 'GET' ? samplePath(pathname) : null;
+  let res: Response;
+  try {
+    res = await authorizedFetch(input, init);
+  } catch (error) {
+    if (!sample || init?.signal?.aborted) throw error;
+    return fetch(sample);
+  }
+  if (res.status === 404 && sample) return fetch(sample);
   if (res.status === 401 && pathname.startsWith('/api/v3/') && pathname !== '/api/v3/auth/login') {
     clearSession();
     if (typeof location !== 'undefined' && !isOnLoginPage()) {

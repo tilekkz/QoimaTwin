@@ -4,6 +4,7 @@
  * delegates all math to runKpis.ts and compareKpis.ts, persists user thresholds in localStorage,
  * and renders single-run KPIs, A/B comparison table, and SVG interval chart.
  */
+import { SAMPLE_RUN_A, SAMPLE_RUN_B } from '../auth/samples';
 import './kpi.css';
 import { loadCoordinatorRun, TICKS_PER_S, type CoordinatorRunData } from '../twin/coordinatorRun';
 import { apiFetch } from '../auth/session';
@@ -1039,4 +1040,10 @@ if (initialRun) runInput.value = initialRun;
 if (initialRunB) runBInput.value = initialRunB;
 if (initialRun || initialRunB) {
   void loadRuns(initialRun, initialRunB);
+} else {
+  runInput.value = SAMPLE_RUN_A;
+  runBInput.value = SAMPLE_RUN_B;
+  void loadRuns(SAMPLE_RUN_A, SAMPLE_RUN_B).then(() => {
+    if (currentComparison) setStatus(`Пример: два сохранённых прогона. ${statusEl.textContent}`);
+  });
 }

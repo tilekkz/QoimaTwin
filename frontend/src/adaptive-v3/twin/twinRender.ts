@@ -4,6 +4,7 @@
  * the HU instance matrices captured from the real cargo state, draws, then restores A.
  * Overlays (zone states, wave pulses, move markers) live in a separate scene drawn on top.
  */
+import {createForecastTags} from './twinForecast';
 import * as THREE from 'three';
 import type {WarehouseLensView} from '../../ui/warehouseMagnifier';
 import type {V3Record,WarehouseBundle,XYZ} from '../warehouseTypes';
@@ -33,12 +34,6 @@ const NO_SHIFT=new THREE.Vector3(),B_SHIFT=new THREE.Vector3(...SIDE_SHIFT);
 
 export const STATE_RU:Record<AtmoState,string>={control:'Контроль',danger:'Опасность',sos:'SOS',nodata:'Нет данных'};
 export const STATE_COLOR:Record<AtmoState,string>={control:'#2FA36B',danger:'#E5A00D',sos:'#E5484D',nodata:'#8A9692'};
-export const ICON:Record<AtmoState,string>={
- control:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 8.3l2 2 4-4.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
- danger:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6l6.8 12H1.2z" fill="currentColor"/><path d="M8 6.2v3.4" stroke="#172322" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".95" fill="#172322"/></svg>',
- sos:'<svg viewBox="0 0 16 16" aria-hidden="true"><polygon points="5,1.4 11,1.4 14.6,5 14.6,11 11,14.6 5,14.6 1.4,11 1.4,5" fill="currentColor"/><path d="M8 4.4v4.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1" fill="#fff"/></svg>',
- nodata:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.4 2"/></svg>',
-};
 /** Thought-bubble glyphs: symbols instead of comic lines. */
 const BUBBLE_ICON:Record<Bubble,string>={
  wait:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 4.8V8l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
@@ -60,7 +55,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  let mode:Mode='side',split=.5,t=0,selected:string|null=null,moves:Move[]=[],focus:Partial<Record<Variant,Pose>>|null=null;
  let effects:Effects='full',budget=BUDGET_MAX,selectedActor:string|null=null,onBubble:(id:string,v:Variant)=>void=()=>{},onLabel:(v:Variant)=>void=()=>{};
  const spots:WorkerSpot[]=[],heads=new Map<string,THREE.Vector3>();
- let layout:ReturnType<typeof createTwinLayoutVariant>|undefined;
+ let layout:ReturnType<typeof createTwinLayoutVariant>|undefined,storageShown=true,filmTruck:[string,number]|null=null;
  let inventory:ReturnType<typeof createTwinInventoryScene>|undefined;
  let motion:TwinShiftScene|undefined,automation=false,selectedRobot:string|null=null;
  const robotsListeners=new Set<()=>void>();
@@ -173,12 +168,14 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  // DOM: one layer per variant, clipped to its pass.
  const sky=skyTexture();
  const layers={} as Record<Variant,HTMLElement>,bubbles={} as Record<Variant,HTMLButtonElement[]>,badges={} as Record<Variant,Map<string,HTMLElement>>,pins={} as Record<Variant,HTMLElement[]>,labels={} as Record<Variant,HTMLElement>,rings={} as Record<Variant,HTMLElement>,corners={} as Record<Variant,HTMLElement[]>;
+ const forecasts:Partial<Record<Variant,ReturnType<typeof createForecastTags>>>={};
  for(const v of ['A','B'] as Variant[]){
   const el=document.createElement('div');el.className='tw-layer';el.dataset.variant=v;layer.append(el);layers[v]=el;
   corners[v]=['tl','tr','bl','br'].map(c=>{const d=document.createElement('span');d.className='tw-cm';d.dataset.c=c;el.append(d);return d;});
   const label=document.createElement('button');label.type='button';label.className='tw-vlabel glass';label.addEventListener('click',()=>onLabel(v));label.innerHTML=`<b>${v}</b><span>${VARIANT_TITLE[v]}<small>${v==='A'?'Спешка · очереди':'Спокойный ритм'}</small></span>`;el.append(label);labels[v]=label;
   const ring=document.createElement('span');ring.className='tw-ring';ring.hidden=true;el.append(ring);rings[v]=ring;
   badges[v]=new Map();for(const z of ATMO_ZONES){if(!zones.has(z.id))continue;const b=document.createElement('span');b.className='tw-badge';b.hidden=true;el.append(b);badges[v].set(z.id,b);}
+  forecasts[v]=createForecastTags(el);
   pins[v]=[];
   bubbles[v]=Array.from({length:BUDGET_MAX},()=>{const b=document.createElement('button');b.type='button';b.className='tw-bubble';b.hidden=true;b.addEventListener('click',()=>{if(b.dataset.actor)onBubble(b.dataset.actor,v);});el.append(b);return b;});
  }
@@ -292,7 +289,7 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
  function setMotion(next:TwinShiftScene){
   if(!ctx)throw Error('Warehouse scene is not ready');motion?.dispose();motion=next;
   ctx.scene.traverse(node=>{if(node instanceof THREE.Light){if(!motionLights.has(node))motionLights.set(node,node.layers.mask);node.layers.enable(1);}});
-  motion.setEffects(effects);motion.setAutomation(automation);if(filmMode){motion.setFilmShadows(true);motion.setFilmContacts(true);}
+  motion.setEffects(effects);motion.setAutomation(automation);motion.setStorageShown(storageShown);motion.setFilmTruck(filmTruck);if(filmMode){motion.setFilmShadows(true);motion.setFilmContacts(true);}
   warmMotion(()=>{});motion.onRobotsReady(()=>warmMotion(()=>{for(const f of robotsListeners)f();}));version++;draw();
  }
  /** Starts linking every program `scene` needs when drawn into `target` (null = the canvas), with and without
@@ -409,6 +406,14 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
    placed.push([q.x-w/2,y-h,q.x+w/2,y]);
    b.style.transform=`translate(${q.x}px,${y}px) translate(-50%,-100%)`;
   }
+  // Dispatcher warnings: copy A gets advice, copy C (robots) is steered automatically; plain B has no dispatcher.
+  const block=motion&&!motion.hasRun()?motion.dispatcherSnapshot(t):null,alerts=v==='A'?block?.A.alerts:block?.second?.alerts;
+  if(alerts)forecasts[v]!.update(alerts,t,(id,w,h)=>{
+   const zone=zones.get(id);if(!zone)return null;const q=project(zone.center.clone().setY(6),vp);if(!inside(q,sc))return null;
+   const x=Math.min(sc.x+sc.w-w/2-8,Math.max(sc.x+w/2+8,q.x));let y=q.y;
+   for(let k=0;k<4;k++){const hit=placed.find(r=>x-w/2<r[2]&&x+w/2>r[0]&&y-h<r[3]&&y>r[1]);if(!hit)break;y=hit[1]-4;}
+   placed.push([x-w/2,y-h,x+w/2,y]);return {x,y};
+  });else forecasts[v]!.hide();
   const gatesHere=v==='A'||mode==='swipe';
   gateEls[v].forEach((e,i)=>{const g=gateTags[i];if(!g||!gatesHere){e.hidden=true;return;}const q=project(new THREE.Vector3(g.pos[0],5,g.pos[2]),vp);e.hidden=!inside(q,sc);if(e.hidden)return;
    // Gates sit on the outer walls: keep the whole tag inside the view (width measured once per content).
@@ -509,6 +514,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
      const hasB=list.length>1;
      filmLook.renderPerspective(filmCam,overlay,filmTarget,filmShadowSpan,filmEffectWeight,motion?.filmContacts()??[],hasB?(cam)=>{
       cam.position.sub(B_SHIFT);cam.updateMatrixWorld();fShift=B_SHIFT;
+      // three uploads swapped instance buffers once per frame number, and A's shadow pass has already used this one up.
+      renderer.info.render.frame++;
       scene.background=null;renderer.autoClear=false;apply('B');filmLook?.updateDynamicContacts(motion?.filmContacts()??[]);renderer.render(scene,cam);overlayFor('B');renderer.render(overlay,cam);
       cam.position.add(B_SHIFT);cam.updateMatrixWorld();fShift=NO_SHIFT;scene.background=savedBg;
      }:null,()=>{overlayFor('A');});
@@ -689,6 +696,10 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
     if(!motion?.hasRun()){labels.B.innerHTML=next?'<b>C</b><span>Автоматизация · демонстрация</span>':'<b>B</b><span>После перестройки<small>Спокойный ритм</small></span>';delete labelW.B;delete labelH.B;}
     version++;draw();
    },
+   setClosure(next:{port:number;queue:number}|null){motion?.setClosure(next);version++;draw();},
+   setStop(next:number){motion?.setStop(next);version++;draw();},
+   robotDecision:(taskId:string)=>motion?.robotDecision(taskId)??null,robotMoments:()=>motion?.robotMoments()??Promise.resolve(null),
+   setStorageShown(on:boolean){if(on===storageShown)return;storageShown=on;motion?.setStorageShown(on);version++;draw();},
    robotSnapshot:()=>motion?.robotSnapshot(t)??null,
    dispatcherSnapshot:()=>motion?.dispatcherSnapshot(t)??null,
    robotsReady:()=>motion?.robotsReady()??false,
@@ -743,6 +754,8 @@ export function createTwinRenderer(bundle:WarehouseBundle,layer:HTMLElement,redu
   setFilmFullBleed(on:boolean){if(on===filmFullBleed)return;filmFullBleed=on;version++;draw();},
   setFilmRing(pos:XYZ|null,alpha=1){filmRingPos=pos;filmRingAlpha=pos?Math.max(0,Math.min(1,alpha)):0;draw();},
   vehiclePose:(id:string,v:Variant='A')=>motion?.vehiclePose(v,t,id)??null,
+  setFilmTruck(portId:string|null,cycleAtZero=0){filmTruck=portId?[portId,cycleAtZero]:null;motion?.setFilmTruck(filmTruck);version++;},
+  truckPose:(portId:string)=>motion?.truckPose(portId,t)??null,
   actorPose:(id:string,v:Variant='A')=>motion?.actorPose(v,t,id)??null,
   runTimeline:(v:Variant='A')=>motion?.runTimeline(v)??null,
   highlightZone,setGateTags,

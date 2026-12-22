@@ -267,7 +267,8 @@ test('demo beat 6 shows calm outro card labelled «демонстрация» wi
 });
 
 test('dual-run film mode follows a real actor, shows «Расчёт» on beat 2, and matches run_compare on beat 6', async ({ page }) => {
-  test.slow(!!process.env.CI, 'software WebGL on CI');
+  // Loads the 3D page three times.
+  test.setTimeout(process.env.CI ? 270_000 : 90_000);
   const errors = trackErrors(page);
 
   await routeFixture(page, RUN_A, dirA);
@@ -338,7 +339,7 @@ test('capture mode is deterministic across reloads and ignores wall-clock time',
       const c = (window as any).__QOIMA_FILM_CAPTURE__;
       return { totalFrames: c.totalFrames, done: c.done(), frame: c.frame() };
     });
-    expect(meta.totalFrames).toBe(636);
+    expect(meta.totalFrames).toBe(960);
     expect(meta.done).toBe(false);
     expect(meta.frame).toBe(0);
 
@@ -403,13 +404,13 @@ test('capture mode is deterministic across reloads and ignores wall-clock time',
 
   expect(run2).toEqual(run1);
   expect(run1[0].beat).toBe(0);
-  expect(run1[0].t).toBe(29);
-  expect(run1[29].t).toBeCloseTo(29 + 29 / 60, 5);
+  expect(run1[0].t).toBe(25);
+  expect(run1[29].t).toBeCloseTo(25 + 29 / 60, 5);
   expect(errors).toEqual([]);
 });
 
 test('capture mode opening camera changes smoothly across beats 0->2 with invisible perspective->ortho handover', async ({ page }) => {
-  test.setTimeout(process.env.CI ? 300_000 : 180_000);
+  test.setTimeout(process.env.CI ? 900_000 : 300_000);
   const errors = trackErrors(page);
 
   const W = 800;

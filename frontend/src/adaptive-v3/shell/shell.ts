@@ -1,5 +1,5 @@
 /**
- * Shared QoimaTwin V3 shell for the classic pages (warehouse, staff, skills, model stand, start).
+ * Shared QoimaTwin V3 shell: one navigation bar for every page but the full-screen compare one.
  * Loaded as its own module script, so page controllers stay untouched: it swaps the page header for one
  * navigation bar of the same height and adds the shared theme. Deep links from the old header are kept.
  * The full-screen compare page has its own floating version of the same menu.
@@ -11,12 +11,8 @@ import {currentRelativePath,currentSession,loginUrlFor,logout,probeServerAuth} f
 export const SECTIONS=[
  {href:'home-v3.html',label:'Старт',hint:'Идея и выбор демонстрации'},
  {href:'twin-v3.html',label:'Сравнение',hint:'Склад как сейчас и после перестройки'},
- {href:'warehouse-v3.html',label:'Склад',hint:'Исходный снимок и осмотр грузов'},
  {href:'heavy-inbound-v3.html',label:'Приёмка',hint:'Паллета: зона приёмки, погрузчик и ячейка'},
  {href:'scenario-v3.html',label:'Сценарии',hint:'N0–N4, очередь, маршруты и смена ролей в 3D'},
- {href:'staff-v3.html',label:'Команда',hint:'24 работника и их роли'},
- {href:'skills-v3.html',label:'Навыки',hint:'Допуски к постам и технике'},
- {href:'stand-v3.html',label:'Модели',hint:'Стенд принятых 3D-моделей'},
  {href:'builder-v3.html',label:'Конструктор',hint:'Свой склад: зоны, стеллажи, люди, товар'},
  {href:'fact-v3.html',label:'Прогноз и факт',hint:'Прогон расчёта против выгрузки смены из WMS'},
  {href:'kpi-v3.html',label:'KPI и алерты',hint:'Показатели прогона и пороги'},

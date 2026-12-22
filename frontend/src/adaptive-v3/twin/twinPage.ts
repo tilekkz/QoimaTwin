@@ -23,6 +23,9 @@ import {NOT_RUN,PORT_RU,SCENARIOS,STATUS_RU,type PortCount,type ScenarioCard} fr
 import {KIND_RU,buildIndex,search,shortId,type SearchEntry,type SearchHit,type SearchIndex,type SearchKind} from './twinSearch';
 import {SIDE_SHIFT,createTwinRenderer,STATE_COLOR,STATE_RU,VARIANT_TITLE,type Mode,type Move,type Pose,type RunActorTag} from './twinRender';
 import {createControlTower,type ControlTowerHandle} from './twinControlTower';
+import {createAssistant} from './twinAssistant';
+import {OUTCOME_LABEL,type RobotMoment} from './twinRobotMoments';
+import {SHIFT_PROBLEMS,shiftProblemActive} from './twinShiftProblems';
 import {createFilmController,readFilmBoot,type FilmHandle} from './twinFilm';
 
 const $=<T extends HTMLElement=HTMLElement>(sel:string)=>document.querySelector(sel) as T;
@@ -77,7 +80,7 @@ let currentInventory:TwinInventory|undefined;
 let motionReady=false;
 let slottingBindingsB:readonly BoundCargo[]=[];
 let inventoryMode:TwinInventoryMode=isDualRun||pageParams.get('stock')==='source'?'source530':'populated-demo-v1';
-if(isDualRun)for(const el of $$('.tw-copyseg,#tw-ct-btn,.tw-motion-nav'))el.hidden=true;
+if(isDualRun)for(const el of $$('.tw-copyseg,#tw-ct-btn,.tw-motion-nav,[data-open="ask"]'))el.hidden=true;
 function activeCargo(variant:Variant):readonly BoundCargo[]{
  if(variant==='B'&&!layoutEnabled)return slottingBindingsB;
  return currentInventory?.variants[variant].cargo??scene?.getCargoBindings()??[];
@@ -206,7 +209,7 @@ function showNoGl(){setPhase('error','Этот браузер не может п
 const show=(el:HTMLElement,open:boolean)=>{el.dataset.open=String(open);el.toggleAttribute('inert',!open);};
 const sheets=$$('.tw-sheet'),openers=$$<HTMLButtonElement>('button[data-open]'),menu=$('#tw-menu'),menuBtn=$<HTMLButtonElement>('#tw-menu-btn'),modeBtns=$$<HTMLButtonElement>('button[data-mode]');
 let sheet:string|null=null;
-let controlTower:ControlTowerHandle|undefined;
+let controlTower:ControlTowerHandle|undefined,assistant:ReturnType<typeof createAssistant>|undefined;
 function setPop(which:'menu'|null){show(menu,which==='menu');menuBtn.setAttribute('aria-expanded',String(which==='menu'));}
 /** Desktop panels open on the right and the comparison window narrows instead of hiding under them. */
 function layoutPanels(){
@@ -216,9 +219,12 @@ function layoutPanels(){
  {const leftEl=!phone.matches&&controlTower?.isOpen()?controlTower.element:document.getElementById('tw-shift');const leftEdge=!phone.matches&&leftEl&&!leftEl.hidden&&leftEl.offsetWidth?leftEl.offsetLeft+leftEl.offsetWidth:0;twin?.setInsetLeft(leftEdge?Math.round(leftEdge-14+12):0);}positionBlade();drawMini();
 }
 for(const s of sheets)s.tabIndex=-1;
+/** The high-bay dressing steps aside while someone studies real cargo or the A/B layout change. */
+function syncStorage(){twin?.setStorageShown(sheet!=='diff'&&!(selectedId&&selectedKind==='HU'));}
 function setSheet(name:string|null){
+ if(sheet==='ask'&&name!=='ask')assistant?.stop();
  const prev=sheet,focusWasInside=!!prev&&sheets.some(s=>s.dataset.sheet===prev&&s.contains(document.activeElement));
- sheet=name;app.dataset.openSheet=name??'';for(const s of sheets)if(s.dataset.sheet!=='sel')show(s,s.dataset.sheet===name);
+ sheet=name;app.dataset.openSheet=name??'';syncStorage();for(const s of sheets)if(s.dataset.sheet!=='sel')show(s,s.dataset.sheet===name);
  for(const b of openers)b.setAttribute('aria-expanded',String(b.dataset.open===name));
  if(name&&phone.matches)select(null);setPop(null);if(name==='time')requestAnimationFrame(drawRiver);layoutPanels();
  if(name!=='source'&&openScn)openScenario(null);
@@ -429,7 +435,7 @@ const PLAY='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2v9.6c0 .6
 function syncPlay(){
  play.innerHTML=playing?PAUSE:PLAY;
  play.setAttribute('aria-label',playing?'Пауза':'Воспроизвести');
- play.disabled=!motionReady;
+ play.disabled=!motionReady||stopped;
  play.setAttribute('aria-busy',String(!motionReady));
  for(const button of $$<HTMLButtonElement>('[data-motion-focus]'))button.disabled=!motionReady;
 }
@@ -441,6 +447,7 @@ function clockDuration():number{
 function seek(next:number,clockAdvance=false){
  if(!clockAdvance)silenceAudio();
  if(!Number.isFinite(next))return;
+ if(!clockAdvance&&stopped&&next!==t)releaseStop(false);
  const dur=clockDuration();
  t=Math.round(Math.min(dur,Math.max(0,next))*1e6)/1e6;clockOut.textContent=mmss(t);progress.style.width=(dur>0?t/dur*100:0)+'%';
  river.setAttribute('aria-valuemax',String(Math.round(dur)));
@@ -579,8 +586,37 @@ function renderShift(){
    +(active?' · Реакция системы: '+active.action:resolved?' · Сбой устранён: '+resolved.action:'');
  }
 }
-function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t;seek(t+dt*speed,true);followStep(dt);if(!isDualRun)cuesBetween(before,t);if(t>=clockDuration()){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
-function setPlaying(next:boolean){if(filmBoot.capture){playing=next;if(!playing)silenceAudio();syncPlay();return;}playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=clockDuration())seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
+function tick(now:number){raf=0;if(reconcileReducedMotion()||!playing||phase!=='ready'||!motionReady)return;const dt=Math.min(.1,(now-last)/1000);last=now;const before=t,go=pace(now);if(stopped&&!go){setPlaying(false);return;}seek(t+dt*speed*go,true);followStep(dt);if(!isDualRun)cuesBetween(before,t);if(t>=clockDuration()){playing=false;silenceAudio();syncPlay();return;}raf=requestAnimationFrame(tick);}
+/* ---------- «Стоп»: everything stands until a person releases it ---------- */
+const STOP_MS=900;let stopped=false,stopAt=-Infinity,resumeAfter=false,stopLevel=0,stopRaf=0;
+const stopBox=$('#tw-stop'),stopBtn=$<HTMLButtonElement>('#tw-stop-btn');
+/** Share of the normal speed: ramps down after «Стоп» and back up after the release. */
+function pace(now:number){const u=reduced.matches?1:Math.min(1,Math.max(0,(now-stopAt)/STOP_MS));return stopped?1-u:u;}
+function stopLook(){
+ cancelAnimationFrame(stopRaf);const from=stopLevel,to=stopped?1:0,t0=performance.now();
+ const step=(now:number)=>{const u=reduced.matches?1:Math.min(1,Math.max(0,(now-t0)/STOP_MS));stopLevel=from+(to-from)*u*u*(3-2*u);twin?.setStop(stopLevel);stopRaf=u<1?requestAnimationFrame(step):0;};
+ stopRaf=requestAnimationFrame(step);
+}
+function syncStop(){
+ $('#twin').dataset.stopped=String(stopped);stopBtn.setAttribute('aria-pressed',String(stopped));stopBtn.querySelector('span')!.textContent=stopped?'Остановлено':'Стоп';play.disabled=stopped;
+ stopBox.hidden=!stopped;renderWorkerStatus();
+}
+/** What the button holds right now, counted from the scene. */
+function stopSummary(){
+ const robots=twin?.robotSnapshot()?.robots.length??0,n=(v:Variant)=>twin?.fleet(v).length??0;
+ return [`погрузчики на складе A (${n('A')})`,robots?`роботы на складе C (${robots})`:`погрузчики на складе B (${n('B')})`].join(', ');
+}
+function engageStop(){
+ if(stopped||phase!=='ready'||!motionReady||runId)return;
+ resumeAfter=playing;stopped=true;stopAt=performance.now();$('#tw-stop-what').textContent=`Стоят ${stopSummary()} и конвейеры.`;syncStop();silenceAudio();stopLook();
+}
+function releaseStop(resume=resumeAfter){
+ if(!stopped)return;stopped=false;stopAt=performance.now();syncStop();stopLook();if(resume)setPlaying(true);
+}
+stopBtn.addEventListener('click',()=>{if(!stopped){engageStop();$('#tw-stop-release').focus({preventScroll:true});}});
+$('#tw-stop-release').addEventListener('click',()=>{releaseStop();stopBtn.focus({preventScroll:true});});
+if(runId)stopBtn.hidden=true;
+function setPlaying(next:boolean){if(next&&stopped)return;if(filmBoot.capture){playing=next;if(!playing)silenceAudio();syncPlay();return;}playing=next;if(!playing){silenceAudio();if(raf){cancelAnimationFrame(raf);raf=0;}controlTower?.refresh(true);}syncPlay();if(playing&&t>=clockDuration())seek(0);if(playing&&!raf&&phase==='ready'&&motionReady){last=performance.now();raf=requestAnimationFrame(tick);}}
 play.addEventListener('click',()=>setPlaying(!playing));
 function setSpeed(next:number){
  if(![1,4,8,60].includes(next))return;
@@ -687,7 +723,7 @@ const portRows=(list:PortCount[])=>list.map(p=>{const d=p.after-p.before;return 
 function scenarioBody(c:ScenarioCard){
  const ports=c.ports?`<div class="tw-scn-ports"><p>Заявок по воротам${c.ports.inbound.concat(c.ports.outbound).some(p=>p.after!==p.before)?' · было → стало':''}</p><ul>${portRows(c.ports.inbound)}</ul><ul>${portRows(c.ports.outbound)}</ul></div>`:'';
  const src=c.source?`<p class="tw-scn-src">${c.source.task} · <span title="${esc(c.source.path)} · sha256 ${c.source.sha256}">входы ${c.source.sha256.slice(0,8)}</span></p>`:'<p class="tw-scn-src">Входы ещё не зафиксированы — это описание кандидата.</p>';
- return `<div class="tw-scn-body"><p>${esc(c.idea)}</p>${ports}<ul class="tw-scn-changes">${c.changes.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><p class="tw-scn-same"><b>Одинаково в A и B.</b> ${esc(c.same)}</p>${c.id==='N4'?'<p><a href="staff-v3.html#role-assignment">Открыть распределение ролей и переходы работников →</a></p>':''}${src}</div>`;
+ return `<div class="tw-scn-body"><p>${esc(c.idea)}</p>${ports}<ul class="tw-scn-changes">${c.changes.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><p class="tw-scn-same"><b>Одинаково в A и B.</b> ${esc(c.same)}</p>${c.id==='N4'?'<p><a href="scenario-v3.html">Открыть сценарий N4 с перестановкой людей →</a></p>':''}${src}</div>`;
 }
 function renderScenarios(){
  $('#tw-scn').innerHTML=SCENARIOS.map(c=>{const open=openScn===c.id;return `<article class="tw-scn" data-open="${open}"><button type="button" class="tw-scn-head" data-scn="${c.id}" aria-expanded="${open}"><span class="tw-scn-n">${c.id}</span><b>${esc(c.title)}</b><i data-status="${c.status}">${STATUS_RU[c.status]}</i></button>${open?scenarioBody(c):''}</article>`;}).join('');
@@ -739,7 +775,7 @@ function select(id:string|null,kind='HU',copy:Variant='A'){
  if(kind==='HU'&&id)copy=selectionCopy(id,copy);
  const off=twin?.offsetOf(copy)??[0,0,0],offB=twin?.offsetOf('B')??[0,0,0];
  if(id!==selectedId)follow=false;selectedCopy=copy;
- selectedId=id;selectedKind=kind;statusKey='';twin?.setSelectionTag('A','');twin?.setSelectionTag('B','');const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);twin?.setSelectedRobot(kind==='robot'?id:null);
+ selectedId=id;selectedKind=kind;statusKey='';syncStorage();twin?.setSelectionTag('A','');twin?.setSelectionTag('B','');const moved=moves.find(m=>m.id===id);twin?.setSelected(kind==='HU'?id:null);twin?.setSelectedActor(kind==='actor'?id:null);twin?.setSelectedRobot(kind==='robot'?id:null);
  // Any other picked unit is marked where it stands in each copy (in B: its place in the new layout).
  {const a=kind==='HU'&&!moved&&id?inventoryCargo(id,'A'):undefined,b=kind==='HU'&&!moved&&id?inventoryCargo(id,'B'):undefined;
   twin?.setFocus(a||b?{...(a?{A:pose(a)}:{}),...(b?{B:pose(b)}:{})}:null);}
@@ -758,11 +794,13 @@ function select(id:string|null,kind='HU',copy:Variant='A'){
   const robot=twin?.robot(id);if(!robot)return;
   $('#sh-sel').textContent='Робот · демонстрация';
   const [x,y,z]=robot.position;fly([x+offB[0],y,z+offB[2]],14);
-  box.innerHTML='<h3>'+esc(id)+'</h3><p class="tw-sub">'+ROBOT_KIND_LABEL[robot.kind]+'</p><div id="tw-rstatus"></div>';
+  box.innerHTML=`<h3>${esc(id)}</h3><p class="tw-sub">${ROBOT_KIND_LABEL[robot.kind]}</p><div id="tw-rstatus"></div>${robot.kind==='amr'||robot.kind==='agv'?`<button type="button" class="tw-veh-follow" aria-pressed="${follow}">${follow?'Остановить слежение':'Следить камерой'}</button>`:''}<p class="tw-note">Демонстрационная смена: расписание роботов рассчитано по допущениям, это не живые машины.</p>`;
+  const button=box.querySelector<HTMLButtonElement>('.tw-veh-follow');
+  button?.addEventListener('click',()=>{follow=!follow;button.setAttribute('aria-pressed',String(follow));button.textContent=follow?'Остановить слежение':'Следить камерой';if(follow&&!playing)setPlaying(true);});
  }
  else{const shift=twin?.shiftActor(id),registered=bundle.registry.workers.find(w=>w.actor_id===id),w=registered??(shift?{actor_id:shift.id,baseline_role:shift.role,assigned_vehicle_id:shift.vehicle}:null);if(!w)return;$('#sh-sel').textContent=shift?.vehicle?'Погрузчик':shift?.extra?'Демо-бригада':'Работник';
   const spot=twin?.workers(copy).find(s=>s.actor_id===id),head=twin?.actorPosition(id,copy);if(head)fly([head[0]+off[0],0,head[2]+off[2]],shift?.vehicle?14:20,shift?.vehicle&&(scene?.frameState().dir[1]??1)>.6?[.62,.52,.59]:undefined);
-  box.innerHTML=`<h3>${esc(shift?.extra?'Дополнительная бригада':w.actor_id)}</h3><p class="tw-sub">${esc(bundle.registry.roles.find(r=>r.role===w.baseline_role)?.label??w.baseline_role)}${spot?.zone_id?` · ${esc(zoneLabel(spot.zone_id))}`:''}</p><div id="tw-wstatus" class="tw-wstatus"></div>`+kv([['Смена',shift?.extra?'Демонстрация · дополнительный работник':'Демонстрация · штатный работник'],['Техника',w.assigned_vehicle_id??'—'],...(shift?[['Маршрут A → B',`${fmt(shift.A_m,1)} → ${fmt(shift.B_m,1)} м туда и обратно`],['Основа расстояния','Геометрия маршрутов; темп и ожидания постановочные']] as [string,string][]:[])])+`<p class="tw-note">Насыщенная смена · демонстрация. Задания, очереди и реакции не являются результатом расчётного движка.</p>${registered?`<a href="skills-v3.html?actor=${encodeURIComponent(id)}">Навыки и допуски →</a>`:''}`;}
+  box.innerHTML=`<h3>${esc(shift?.extra?'Дополнительная бригада':w.actor_id)}</h3><p class="tw-sub">${esc(bundle.registry.roles.find(r=>r.role===w.baseline_role)?.label??w.baseline_role)}${spot?.zone_id?` · ${esc(zoneLabel(spot.zone_id))}`:''}</p><div id="tw-wstatus" class="tw-wstatus"></div>`+kv([['Смена',shift?.extra?'Демонстрация · дополнительный работник':'Демонстрация · штатный работник'],['Техника',w.assigned_vehicle_id??'—'],...(shift?[['Маршрут A → B',`${fmt(shift.A_m,1)} → ${fmt(shift.B_m,1)} м туда и обратно`],['Основа расстояния','Геометрия маршрутов; темп и ожидания постановочные']] as [string,string][]:[])])+`<p class="tw-note">Насыщенная смена · демонстрация. Задания, очереди и реакции не являются результатом расчётного движка.</p>`;}
  if(kind==='actor'&&twin?.shiftActor(id)?.vehicle&&twin.fleet('A').length)vehicleCard(box,id);
  show(panel,true);layoutPanels();renderWorkerStatus();
 }
@@ -793,17 +831,22 @@ function renderVehicle(driver:string){
 /** Keeps the selected forklift in the middle of the view; the angle and zoom stay the user's. */
 function followStep(dt:number){
  if(!follow||flyRaf||!scene||!twin||!selectedId)return;
- const f=twin.fleet(selectedCopy).find(x=>x.driver===selectedId);if(!f){follow=false;return;}
- const off=twin.offsetOf(selectedCopy),s=scene.frameState(),k=1-Math.exp(-dt*5);
+ const r=selectedKind==='robot'?twin.robot(selectedId):undefined,f=r?{x:r.position[0],z:r.position[2]}:twin.fleet(selectedCopy).find(x=>x.driver===selectedId);if(!f){follow=false;return;}
+ const off=twin.offsetOf(r?'B':selectedCopy),s=scene.frameState(),k=1-Math.exp(-dt*5);
  scene.frameAt([s.target[0]+(f.x+off[0]-s.target[0])*k,s.target[1]*(1-k),s.target[2]+(f.z+off[2]-s.target[2])*k],s.span,s.dir);
 }
 let selectedKind='HU',statusKey='';
 function renderWorkerStatus(){
  if(selectedKind==='robot'&&selectedId){
-  const robot=twin?.robot(selectedId),box=document.getElementById('tw-rstatus');if(!robot||!box)return;
-  const power=robot.battery===null?'питание от сети':'заряд '+Math.floor(robot.battery*100)+' %';
-  const text=ROBOT_PHASE_LABEL[robot.phase]+' · '+power,task=robot.task?.action??(robot.phase==='charging'?'Сессия зарядки':'Ожидает выпуска задания или свободного маршрута');
-  const key=text+'|'+task;if(statusKey!==key){statusKey=key;box.textContent=text+' · '+task;}return;
+  const robot=twin?.robot(selectedId),box=document.getElementById('tw-rstatus');if(!twin||!robot||!box)return;
+  const state=ROBOT_PHASE_LABEL[robot.phase],charge=robot.battery===null?null:Math.floor(robot.battery*100),task=robot.task?.action??(robot.phase==='charging'?'Сессия зарядки':'Ожидает выпуска задания или свободного маршрута');
+  const decision=robot.task?twin.robotDecision(robot.task.id):null,rank=(c:{outcome:string},i:number,all:{outcome:string}[])=>c.outcome==='chosen'?0:all.findIndex(x=>x.outcome===c.outcome)===i?1:2,
+   // The chosen one, then one robot for every other reason, then the rest.
+   rows=decision?decision.candidates.map((c,i,all)=>({c,k:rank(c,i,all)})).sort((a,b)=>a.k-b.k).slice(0,5).map(x=>x.c):[];
+  twin.setSelectionTag('B',`${robot.id} · ${stopped?'Остановлен':state}`);
+  const html=`<p class="tw-veh-state" data-stop="${stopped}" data-wait="${robot.phase==='yield'||robot.phase==='waiting'}"><i></i>${stopped?'Остановлен человеком':state}</p><p class="tw-rob-power">${charge===null?'питание от сети':`заряд ${charge} %`}</p>${charge===null?'':`<div class="tw-veh-bar"><i style="width:${charge}%"></i></div>`}<p class="tw-rob-task">${esc(task.replace('Отбор с ','Отбор · ').replace(/DEMO-picker-(\d+)/g,'сборщик $1'))}</p>`
+   +(rows.length?`<p class="tw-rob-why">Кого сравнил диспетчер</p><ul class="tw-rob-pick">${rows.map(c=>`<li data-outcome="${c.outcome}"><b>${esc(c.robot_id)}</b><span>${OUTCOME_LABEL[c.outcome]}</span></li>`).join('')}</ul>`:'');
+  if(html!==statusKey){statusKey=html;box.innerHTML=html;}return;
  }
  if(selectedKind==='actor'&&selectedId&&renderVehicle(selectedId))return;
  const box=document.getElementById('tw-wstatus');if(!box||!twin||selectedKind!=='actor'||!selectedId)return;const spots=twin.workers(),id=selectedId;
@@ -895,7 +938,7 @@ async function load(){
    }
   if(filmBoot.active){
    const filmRunActive=isDualRun||(runState==='ready');
-   if(filmRunActive&&!isDualRun)for(const el of $$('.tw-copyseg,#tw-ct-btn,.tw-motion-nav'))el.hidden=true;
+   if(filmRunActive&&!isDualRun)for(const el of $$('.tw-copyseg,#tw-ct-btn,.tw-motion-nav,[data-open="ask"]'))el.hidden=true;
    const convNodes=(data.layout.data.conveyor as {nodes:{world_pos:XYZ}[]}).nodes;
    const conveyorCenter:XYZ=convNodes.length
     ?[convNodes.reduce((s,n)=>s+n.world_pos[0],0)/convNodes.length,0,convNodes.reduce((s,n)=>s+n.world_pos[2],0)/convNodes.length]
@@ -950,7 +993,7 @@ reduced.addEventListener('change',reconcileReducedMotion);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){silenceAudio();setPlaying(false);finishCameraMotion();}else syncSound();});
 window.addEventListener('pagehide',()=>{serial++;controller?.abort();silenceAudio(true);setPlaying(false);disposeAll();setPhase('disposed','Просмотр остановлен.');});
 window.addEventListener('pageshow',e=>{if(e.persisted)void load();});
-Object.assign(window,{__QOIMA_TWIN_V3__:{snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,film:film?.snapshot()??null,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0||captureFly!==null,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
+Object.assign(window,{__QOIMA_TWIN_V3__:{ask:(q:string)=>{setSheet('ask');return assistant?.ask(q);},stop:()=>({stopped,level:stopLevel}),robotMoments:async()=>twin?.robotMoments()??null,snapshot:()=>({phase:phase==='ready'&&!motionReady?'loading':phase,mode,t,split,playing,sheet,selected:selectedId,film:film?.snapshot()??null,motion:{reduced:reduced.matches,clock_frame:raf!==0,camera_frame:flyRaf!==0||captureFly!==null,pending_mode_change:switchTimer!==0,camera:scene?.frameState()??null},moves:moves.map(m=>({id:m.id,from:m.from_slot,to:m.to_slot,before_m:m.before_m,after_m:m.after_m,move_m:m.move_m})),atmosphere:{A:sampleAtmosphere('A',t),B:sampleAtmosphere('B',t)},effects,inventory:currentInventory?{mode:currentInventory.mode,comparison_scope:currentInventory.comparison_scope,A:currentInventory.variants.A.counts,B:currentInventory.variants.B.counts,reserved_empty_slots:currentInventory.reserved_empty_slots,render:twin?.inventorySnapshot()??null}:null,warehouse_motion:twin?.motionSnapshot()??null,robots:twin?.robotSnapshot()??null,dispatcher:twin?.dispatcherSnapshot()??null,layout:{mode:layoutEnabled?'sections':'cargo',busy:layoutBusy,candidate_id:layoutCandidate?.candidate_id??null,counts:layoutMetrics(),access:layoutEnabled&&layoutAccess?{ok:layoutAccess.ok,plan_sha256:layoutAccess.plan_sha256,pedestrian:layoutAccess.manual.pedestrian.ok,manual_cart:layoutAccess.manual.manual_cart.ok,vehicle:layoutAccess.vehicle.ok,required_heavy_HUs:layoutAccess.vehicle.required_service_access.length}:null,render:twin?.layoutSnapshot()??null},sound:soundOn,audio:{active_voices:voices.size,state:audio?.state??null},reactions:twin?{A:reactionsAt('A',t,twin.workers()),B:reactionsAt('B',t,twin.workers('B'))}:null,workers:twin?.workers()??[],perf:twin?.stats()??null,run:runId?{id:runId,state:runState,error:runError||null,summary:twin?.runSummary('A')??null}:null,runB:isDualRun?{id:runBId!,state:runBState,error:runBError||null,summary:twin?.runSummary('B')??null}:null,run_compare:isDualRun?{comparable:runCompare?.comparability.comparable??null,comparability_summary:runCompare?.comparability.shortSummary??null,issues:runCompare?.comparability.issues.map(i=>({kind:i.kind,shortReason:i.shortReason,message:i.message}))??[],cycle_mean:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_mean');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,cycle_p95:runCompare?(()=>{const r=runCompare.rows.find(x=>x.key==='cycle_p95');return r?{A:r.valueA,B:r.valueB,delta:r.delta,delta_pct:r.deltaPct}:null;})():null,variant_differences:runCompare?.variantDifferences??[],actors:{A:(twin?.runFrame('A')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase})),B:(twin?.runFrame('B')?.workers??[]).map(w=>({id:w.id,x:w.x,z:w.z,moving:w.moving,phase:w.phase}))}}:null,source_kind:runState==='ready'||runBState==='ready'?'coordinator_run':'visual_fixture',engine_operation:runState==='ready'||runBState==='ready',scene:scene?.snapshot()??null}),region:()=>twin?.region()??null,layoutBounds:(kind:'HU'|'module'|'actor',id:string,v:Variant='B')=>twin?.layoutBounds(kind,id,v)??null,seek,setSpeed,setMode,setLayoutMode,setInventoryMode,setPlaying,setSheet,select,present:goStep,endPresent,fly}});
 function focusControlZone(zoneId:string,v:Variant){
  if(!twin||phase!=='ready')return;
  const f=twin.zoneFocus(zoneId,v);if(f){fly(f.target,f.span);return;}
@@ -959,6 +1002,36 @@ function focusControlZone(zoneId:string,v:Variant){
  const o=twin.offsetOf(v),w=rect.max[0]-rect.min[0],d=rect.max[1]-rect.min[1];
  fly([(rect.min[0]+rect.max[0])/2+o[0],0,(rect.min[1]+rect.max[1])/2+o[2]],Math.min(184,Math.max(24,Math.max(w,d)*1.2+8)));
 }
+if(!isDualRun)assistant=createAssistant({
+ root:$('#tw-ask'),
+ get ports(){return (bundle?.layout.data.ports??[]) as {port_id:string;direction:string}[];},
+ context(){const s=twin?.dispatcherSnapshot(),a=twin?.shiftSummary('A'),b=twin?.shiftSummary('B');
+  return {t,alerts:s?.A?.alerts??[],recommendations:s?.A?.recommendations??[],late:a&&b?{A:a.late_orders,B:b.late_orders}:null,problems:SHIFT_PROBLEMS.filter(p=>shiftProblemActive(p.kind,'A',t))};},
+ showZone:zone=>focusControlZone(zone,'A'),
+ showGate(port){const p=(bundle!.layout.data.ports as {world_pos:XYZ;outward_normal:XYZ}[])[port],o=twin!.offsetOf('B');fly([p.world_pos[0]+o[0]+p.outward_normal[0]*8,0,p.world_pos[2]+o[2]+p.outward_normal[2]*8],64,[.3,.75,.8]);},
+ async showRobots(){
+  if(!automation)document.querySelector<HTMLButtonElement>('button[data-copy="C"]')?.click();
+  for(let i=0;i<40&&!twin?.robotSnapshot();i++)await new Promise(r=>setTimeout(r,250));
+  const s=twin?.robotSnapshot();if(!s)return null;const o=twin!.offsetOf('B'),r=s.robots.find(r=>r.kind==='amr'&&r.phase==='working')??s.robots[0];
+  if(r)fly([r.position[0]+o[0],0,r.position[2]+o[2]],34,[.45,.75,.8]);
+  return {total:s.robots.length,working:s.summary.working,charging:s.summary.charging,yielding:s.summary.yielding,waiting:s.summary.waiting};
+ },
+ select(id){const actor=twin?.fleet('A').find(f=>f.id===id)?.driver??id,p=twin?.actorPosition(actor);if(!p)return false;select(actor,'actor','A');fly([p[0],0,p[2]],22);return true;},
+ robotMoments:async()=>twin?.robotMoments()??null,
+ showMoment(m:RobotMoment){
+  releaseStop(false);setSpeed(1);seek(m.from_s);select(m.robot_id,'robot','B');
+  const p=twin?.robot(m.robot_id)?.position,o=twin?.offsetOf('B')??[0,0,0];if(p)fly([p[0]+o[0],0,p[2]+o[2]],m.kind==='share'?26:17,[.55,.62,.75]);
+  const button=document.querySelector<HTMLButtonElement>('#tw-selection .tw-veh-follow');if(button&&!follow)button.click();setPlaying(true);
+  // The card explains the choice of a robot; elsewhere the label in the scene says enough and the view stays wide.
+  if(m.kind!=='share'){show(sheets.find(s=>s.dataset.sheet==='sel')!,false);layoutPanels();}
+ },
+ stopAll(on){
+  if(on){if(stopped)return 'Техника уже стоит. Напишите «продолжай», когда можно ехать.';engageStop();return stopped?`Остановил всю технику: ${stopSummary()} и конвейеры. Продолжим только по вашей команде.`:'Сцена ещё загружается, остановка пока недоступна.';}
+  if(!stopped)return 'Остановки сейчас нет, техника работает.';releaseStop();return 'Остановка снята, техника плавно разгоняется.';
+ },
+ setClosure(next){if(next&&automation)document.querySelector<HTMLButtonElement>('button[data-copy="B"]')?.click();twin?.setClosure(next);},
+ reduced:()=>reduced.matches,
+});
 if(!isDualRun)controlTower=createControlTower({
  host:app,
  button:$<HTMLButtonElement>('#tw-ct-btn'),

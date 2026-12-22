@@ -13,7 +13,6 @@ export type AtmoEvent={at_s:number;zone_id:string;state:AtmoState;cause:string;f
 export type ZoneSample={state:AtmoState;cause:string;since_s:number};
 
 export const DEMO_DURATION_S=SHIFT_DURATION_S;
-export const DEMO_SOURCE={source_kind:'visual_fixture',engine_operation:false,fixture_id:'v3:twin:busy-shift:demo:001'} as const;
 
 /** Layout zone IDs from layout-manifest.json; labels are for people. */
 export const ATMO_ZONES:{id:string;label:string}[]=[
@@ -32,12 +31,6 @@ export const ATMO_ZONES:{id:string;label:string}[]=[
  {id:'STAGE_IN_E_PARCEL',label:'Приёмка посылок'},
  {id:'STAGE_OUT_W_RETAIL',label:'Розничная отгрузка'},
  {id:'STAGE_OUT_E_B2B',label:'Отгрузка B2B'},
-];
-/** Process dependencies: picking feeds packing, then express dispatch. Waves only travel along these. */
-export const INFLUENCE_EDGES:[string,string][]=[
- ['SMALL_E','PACKING_LIGHT_LINE'],['STANDARD_E','PACKING_LIGHT_LINE'],
- ['SMALL_W','PACKING_LIGHT_LINE'],['STANDARD_W','PACKING_LIGHT_LINE'],
- ['PACKING_LIGHT_LINE','STAGE_OUT_S_EXPRESS'],
 ];
 const CALM:Record<string,string>={
  PACKING_LIGHT_LINE:'Очередь на ветках в норме',STANDARD_E:'Отбор передаёт на линию вовремя',SMALL_E:'Отбор передаёт на линию вовремя',
@@ -83,7 +76,6 @@ export function stateSegments(variant:Variant,zone:string){
  for(const e of DEMO_EVENTS[variant].filter(e=>e.zone_id===zone)){if(e.state!==state){out.push({from_s:from,to_s:e.at_s,state});from=e.at_s;state=e.state;}}
  out.push({from_s:from,to_s:DEMO_DURATION_S,state});return out;
 }
-export function eventsUpTo(variant:Variant,t:number){return DEMO_EVENTS[variant].filter(e=>e.at_s<=t);}
 /** "Why is this zone here?": its own events up to t, oldest first, each with the zone the wave came from. */
 export function zoneHistory(variant:Variant,zone:string,t:number){
  return DEMO_EVENTS[variant].filter(e=>e.zone_id===zone&&e.at_s<=t).map(e=>({at_s:e.at_s,state:e.state,cause:e.cause,from_id:e.from_zone_id??null,from:e.from_zone_id?ATMO_ZONES.find(z=>z.id===e.from_zone_id)?.label??e.from_zone_id:null}));
@@ -131,7 +123,6 @@ export const RELIEF_S=10;
 /** Desktop / phone budgets from the atmosphere spec; 'calm' halves them. */
 export function bubbleBudget(effects:Effects,phone:boolean){if(effects==='off')return 0;const n=phone?3:6;return effects==='calm'?Math.ceil(n/2):n;}
 
-export const BUBBLE_RU:Record<Bubble,string>={wait:'Ждёт',question:'Разбирается',alert:'Сигналит о проблеме',help:'Зовёт помощь',relief:'Снова в ритме'};
 
 function hash(s:string){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
 

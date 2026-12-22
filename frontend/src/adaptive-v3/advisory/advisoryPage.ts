@@ -3,6 +3,7 @@
  * Never sends commands or mutating HTTP requests; confirmations and rejections are recorded locally
  * in localStorage (qoima.v3.advisory.decisions.v1) and can be exported as JSON.
  */
+import { SAMPLE_PLAN } from '../auth/samples';
 import './advisory.css';
 import { setDataSource } from '../shell/sourceBadge';
 import { currentSession } from '../auth/session';
@@ -478,4 +479,8 @@ const initialPlan = params.get('plan');
 if (initialPlan !== null) {
   planInput.value = initialPlan;
   void loadPlan(initialPlan);
+} else {
+  void loadPlan(SAMPLE_PLAN).then(() => {
+    if (loadedPlan) setStatus(`Пример: сохранённый план. ${statusEl.textContent}`);
+  });
 }

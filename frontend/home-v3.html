@@ -15,9 +15,9 @@
   <!-- 1. Hero -->
   <section class="hm-hero" aria-labelledby="hm-title">
     <div class="hm-hero-media" aria-hidden="true">
-      <img class="hm-hero-poster" src="/media/v3/home-twin-sections.jpg" width="1920" height="1080" alt="" fetchpriority="high" decoding="async">
-      <video id="hm-hero-video" class="hm-hero-video" muted loop playsinline preload="metadata" poster="/media/v3/home-twin-sections.jpg" aria-hidden="true" tabindex="-1">
-        <source src="/media/v3/twin-episode.mp4" type="video/mp4">
+      <img class="hm-hero-poster" src="/media/v3/home-hero.jpg" width="1600" height="900" alt="" fetchpriority="high" decoding="async">
+      <video id="hm-hero-video" class="hm-hero-video" muted loop playsinline preload="metadata" poster="/media/v3/home-hero.jpg" aria-hidden="true" tabindex="-1">
+        <source src="/media/v3/home-hero.mp4" type="video/mp4">
       </video>
       <div class="hm-hero-scrim"></div>
       <div class="hm-hero-grid"></div>
@@ -179,20 +179,16 @@
       </div>
 
       <div class="hm-cat-group">
-        <h3>3D-просмотр, команда и стенды</h3>
+        <h3>Процессы в 3D</h3>
         <ul class="hm-list">
-          <li><a href="warehouse-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Склад</b><span>Исходный снимок склада, осмотр грузов и маршрутов техники</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
           <li><a href="scenario-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Сценарии</b><span>Заявки N0–N4, очередь, маршруты и причины остановки в 3D</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
           <li><a href="heavy-inbound-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Приёмка</b><span>Эпизод перемещения паллеты погрузчиком до свободной ячейки</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
-          <li><a href="staff-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Команда</b><span>Штат склада, роли и учебная проверка временных назначений</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
-          <li><a href="skills-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Навыки</b><span>Допуски сотрудников к постам и технике с пояснениями</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
-          <li><a href="stand-v3.html"><span class="hm-dot-s is-demo" aria-hidden="true"></span><div><b>Модели</b><span>Стенд принятых 3D-моделей: груз, стеллажи, техника и персонал</span></div><i class="hm-arr" aria-hidden="true">→</i></a></li>
         </ul>
       </div>
     </div>
   </section>
 
-  <!-- 5. Results method (no offline runs bundled, so show method honestly, zero fake numbers) -->
+  <!-- 5. Results method (two real backend runs are bundled in public/samples; no numbers typed by hand) -->
   <section class="hm-section" aria-labelledby="hm-results">
     <div class="hm-head">
       <h2 id="hm-results">Результат на реальных расчётах</h2>
@@ -201,14 +197,15 @@
 
     <div class="hm-method">
       <div class="hm-method-copy">
-        <p class="hm-method-lead">В автономной сборке без подключённого API готовые результаты прогонов не хранятся. Чтобы не показывать вымышленные цифры, на этой странице приведена методика оценки — сами вычисления выполняются в реальном времени на странице KPI.</p>
+        <p class="hm-method-lead">В сборку вложены два настоящих прогона бэкенда на одних и тех же заказах: исходная расстановка людей и изменённая. Они открываются и без сервера — в KPI и в 3D, где склад проигрывается по журналу событий.</p>
         <ul class="hm-method-list">
           <li>Сравниваются <b>средний цикл заказа</b> и <b>P95</b> (от поступления до отгрузки) для двух прогонов <code>A</code> и <code>B</code>.</li>
           <li>Проверяется сопоставимость входных данных: относительная разница <code>Δ</code> выводится только когда прогоны сравнимы.</li>
           <li>Отдельно считаются загрузка ролей, занятость ворот и нагрузка конвейера; отсутствующие значения показаны как «—».</li>
         </ul>
         <div class="hm-method-cta">
-          <a class="hm-go" href="kpi-v3.html">Открыть KPI и сравнение прогонов</a>
+          <a class="hm-go" href="kpi-v3.html?run=f4aa287ae84a6f1760ac71a8f1dfdee846b05b0f95bb9101153d72fa5028e97b&amp;runB=6e17128dcd5fe01a371a398a0b5d33308c3d77d7c562ff3d403f76a3dbf113b3">Сравнить два прогона</a>
+          <a class="hm-go-quiet" href="twin-v3.html?run=f4aa287ae84a6f1760ac71a8f1dfdee846b05b0f95bb9101153d72fa5028e97b&amp;runB=6e17128dcd5fe01a371a398a0b5d33308c3d77d7c562ff3d403f76a3dbf113b3">Посмотреть их в 3D</a>
           <a class="hm-go-quiet" href="fact-v3.html">Сверка прогноза с фактом</a>
         </div>
       </div>

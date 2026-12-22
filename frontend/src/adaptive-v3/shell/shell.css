@@ -67,6 +67,16 @@ body.qs{background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font
 .qs .role-badge,.qs .skill-state{border-radius:999px}
 @media (prefers-reduced-motion:reduce){.qs *,.qs *::before,.qs *::after{transition-duration:.01ms!important;animation:none!important}}
 
+/* «Приёмка» and «Сценарии» keep their own markup: main action stays the accent one, the picked request stays readable. */
+.qs main button:is(.hi-primary,.sc-primary):not(:disabled){background:linear-gradient(140deg,var(--accent-2),var(--accent));color:#fff;border-color:transparent}
+.qs #sc-jobs button[aria-pressed="true"]{background:var(--accent-soft);color:var(--ink);border-color:var(--accent)}
+/* Pages that wait for a run or a file: the hint sits in the middle of the panel, not in its corner. */
+.qs :is(.kpi-empty,.fc-empty):not([hidden]){display:grid;place-content:center;justify-items:center;gap:14px;min-height:min(62vh,560px);max-width:46ch;margin-inline:auto;text-align:center;font-size:15px;line-height:1.55}
+.qs :is(.kpi-empty,.fc-empty)::before{content:"";width:64px;height:64px;border-radius:20px;background:var(--accent-soft) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230E8076' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M5 19V11M12 19V5M19 19v-6'/%3E%3C/svg%3E") center/30px no-repeat}
+
+.qs main a.qs-example{display:inline-flex;align-items:center;min-height:40px;padding:0 18px;border-radius:999px;background:linear-gradient(140deg,var(--accent-2),var(--accent));color:#fff;font:600 14px var(--ui);text-decoration:none}
+.qs main .adv-empty a.qs-example{margin:10px 0 4px}
+
 /* Shared desktop navigation stays readable on the presentation screens. */
 @media (min-width:1024px){
  .qs-tabs a,.qs-extra{font-size:13.5px}

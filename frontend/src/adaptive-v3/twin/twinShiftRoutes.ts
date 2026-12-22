@@ -14,7 +14,9 @@ export type ShiftPose={x:number;y:number;z:number;yaw:number;moving:boolean;work
  /** Vehicles only: metres rolled, rear-wheel angle, body pitch, fork height above travel height, load on forks. */
  roll?:number;steer?:number;pitch?:number;lift?:number;carry?:boolean;
  /** Vehicles only, from the demo timetable: speed m/s, share of the current trip, trips done and released but not started. */
- speed?:number;progress?:number;done?:number;queued?:number};
+ speed?:number;progress?:number;done?:number;queued?:number;
+ /** People only: share of the load in hand or on the cart, and the cart left standing while its picker works at the rack. */
+ fill?:number;parked?:{x:number;z:number;yaw:number}};
 /** Metres covered by one full two-step walk cycle of the demo gait: drives p.step, so feet do not slide. */
 export const WALK_LEG_M=.455,WALK_SWING_RAD=.55,WALK_CYCLE_M=4*WALK_LEG_M*Math.sin(WALK_SWING_RAD);
 /** Trapezoid speed profile over a unit trip: same start and end times, no instant starts or stops. */
@@ -50,9 +52,16 @@ export function createShiftAisles(bundle:WarehouseBundle,plan:WarehouseLayoutPla
  rects.push(...blocked);
  const minX=floor.min[0]+radius+.02,minZ=floor.min[2]+radius+.02,maxX=floor.max[0]-radius-.02,maxZ=floor.max[2]-radius-.02;
  const nx=Math.floor(maxX-minX)+1,nz=Math.floor(maxZ-minZ)+1,size=nx*nz,free=new Uint8Array(size),previous=new Int32Array(size),queue=new Int32Array(size);
- const clear=(x:number,z:number)=>x>=minX&&x<=maxX&&z>=minZ&&z<=maxZ&&rects.every(b=>x<b.min[0]-radius-.02||x>b.max[0]+radius+.02||z<b.min[1]-radius-.02||z>b.max[1]+radius+.02);
+ // Rects bucketed by 1 m grid step: the robot schedule asks millions of times, and only a few rects are near any point.
+ const near:Rect[][]=Array.from({length:size},()=>[]),column=(x:number)=>Math.max(0,Math.min(nx-1,Math.floor(x-minX))),row=(z:number)=>Math.max(0,Math.min(nz-1,Math.floor(z-minZ)));
+ for(const b of rects)for(let z=row(b.min[1]-radius-.02);z<=row(b.max[1]+radius+.02);z++)for(let x=column(b.min[0]-radius-.02);x<=column(b.max[0]+radius+.02);x++)near[z*nx+x].push(b);
+ const clear=(x:number,z:number)=>x>=minX&&x<=maxX&&z>=minZ&&z<=maxZ&&near[row(z)*nx+column(x)].every(b=>x<b.min[0]-radius-.02||x>b.max[0]+radius+.02||z<b.min[1]-radius-.02||z>b.max[1]+radius+.02);
  for(let z=0;z<nz;z++)for(let x=0;x<nx;x++)free[z*nx+x]=+clear(minX+x,minZ+z);
- function nearest(p:XYZ){let best=-1,dist=Infinity;for(let i=0;i<size;i++)if(free[i]){const d=(minX+i%nx-p[0])**2+(minZ+Math.floor(i/nx)-p[2])**2;if(d<dist){dist=d;best=i;}}if(best<0)throw Error('SHIFT_AISLES_EMPTY');return best;}
+ function nearest(p:XYZ){
+  // The grid point next to p is the answer when it is free; an exact half-way tie falls through to the full scan.
+  const gx=Math.max(0,Math.min(nx-1,p[0]-minX)),gz=Math.max(0,Math.min(nz-1,p[2]-minZ)),at=Math.round(gz)*nx+Math.round(gx);
+  if(free[at]&&Math.abs(gx%1-.5)>1e-6&&Math.abs(gz%1-.5)>1e-6)return at;
+  let best=-1,dist=Infinity;for(let i=0;i<size;i++)if(free[i]){const d=(minX+i%nx-p[0])**2+(minZ+Math.floor(i/nx)-p[2])**2;if(d<dist){dist=d;best=i;}}if(best<0)throw Error('SHIFT_AISLES_EMPTY');return best;}
  function route(a:XYZ,b:XYZ):ShiftPath{
   const from=nearest(a),to=nearest(b);previous.fill(-1);let head=0,tail=1;queue[0]=from;previous[from]=from;
   while(head<tail&&previous[to]===-1){const i=queue[head++],x=i%nx,z=Math.floor(i/nx);for(const n of [x?i-1:-1,x+1<nx?i+1:-1,z?i-nx:-1,z+1<nz?i+nx:-1])if(n>=0&&free[n]&&previous[n]===-1){previous[n]=i;queue[tail++]=n;}}

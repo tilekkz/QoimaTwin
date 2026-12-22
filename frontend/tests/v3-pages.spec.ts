@@ -1,13 +1,14 @@
 import { test, expect } from '@playwright/test';
-import { readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { routeApiDefaults } from './api-defaults';
 
 // Every V3 page in the build opens without an uncaught error and draws its main view.
 // The preview server has no backend, so pages that call /api must degrade, not crash.
 const baseURL = (process.env.QOIMA_TEST_BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/, '');
-const pages = readdirSync(new URL('..', import.meta.url)).filter(f => f.endsWith('-v3.html')).sort();
+// Stands and motion demos stay in the repository as dev pages; only the pages listed in the build are checked.
+const pages = [...new Set(readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8').match(/[a-z-]+-v3\.html/g))].sort();
 
-test('the build ships the V3 pages', () => expect(pages.length).toBeGreaterThanOrEqual(13));
+test('the build ships the V3 pages', () => expect(pages.length).toBe(9));
 
 for (const name of pages) {
   test(`${name} opens without uncaught errors`, async ({ page }) => {

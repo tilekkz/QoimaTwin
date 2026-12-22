@@ -13,7 +13,7 @@
  *    * Run mode (?film=1&run=<A>[&runB=<B>]): tracks a REAL moving actor from run A (never
  *      demo forklifts!), preferring a picker/packer pushing a cart with the longest
  *      continuous movement after a start time derived deterministically from the run data.
- *  - Beat 1 (CRANE, 2.5 s, easeInOutCubic): rises above racks, swings to top-down
+ *  - Beat 1 (CRANE, 4 s, smootherstep): rises above racks, swings to top-down
  *    overview of Warehouse A while blending PerspectiveCamera (fov 35 -> 2 deg)
  *    seamlessly into OrthographicCamera; fades in a subtle highlight ring on the hero.
  *  - Beat 2 (UI REVEAL, ~1.2 s): reveals real twin UI (top nav, panels, dock, in-scene
@@ -54,12 +54,23 @@ import type {Variant} from './twinScenario';
  * - Explicit jumps to Beat 1–5 keep the showcase window (t = 85.5 / 88 / 96.5 s).
  */
 export const FILM_HERO_VEHICLE_ID='DEMO-FL3';
-export const FILM_START_TIME_S=29;
+export const FILM_START_TIME_S=25;
 export const FILM_BEAT_COUNT=7;
 
-const BEAT0_DURATION_MS=5000;
+const BEAT0_RUN_MS=5000,BEAT0_DEMO_MS=10000;
+/** The late truck of gate 2 finally arrives: where it is in its yard cycle when the film starts. */
+const FILM_TRUCK_CYCLE_S=17.5;
+/** One take: ahead of the truck, through the open gate, down the spine to meet the forklift. [s, x, y, z] */
+const OPENING_PATH:readonly (readonly [number,number,number,number])[]=[[0,87,1.35,75.6],[2,78.4,1.5,75.7],[3.3,73.6,1.75,75],[4.4,72.1,2.1,71.6],[6,74.3,2.5,64.5],[8,75.3,1.9,56],[10,75.2,1.5,50.5]];
+/** Cubic Hermite through the timed points; it starts in motion and comes to rest at the end. */
+function openingPosition(s:number):XYZ{
+ const k=OPENING_PATH,t=Math.max(0,Math.min(k[k.length-1][0],s));let i=0;while(i<k.length-2&&t>k[i+1][0])i++;
+ const a=k[i],b=k[i+1],h=b[0]-a[0],u=(t-a[0])/h;
+ const slope=(j:number,c:number)=>j===k.length-1?0:j===0?(k[1][c]-k[0][c])/(k[1][0]-k[0][0]):(k[j+1][c]-k[j-1][c])/(k[j+1][0]-k[j-1][0]);
+ return [1,2,3].map(c=>(2*u**3-3*u*u+1)*a[c]+(u**3-2*u*u+u)*h*slope(i,c)+(3*u*u-2*u**3)*b[c]+(u**3-u*u)*h*slope(i+1,c)) as XYZ;
+}
 const TITLE_DURATION_MS=2000;
-const BEAT1_DURATION_MS=3600;
+const BEAT1_DURATION_MS=4000;
 const BEAT2_REVEAL_MS=1200;
 const BEAT2_CAPTURE_MS=2000;
 
@@ -115,6 +126,9 @@ export type FilmContext={
   filmEffectsState():FilmLookEffectsState|null;
   filmFrameStats():{count:number;avg:number;p95:number}|null;
   vehiclePose(id:string,v?:Variant):FilmVehiclePose|null;
+  /** Puts the truck of a gate at a moment of its yard cycle, tied to the shift clock. */
+  setFilmTruck?(portId:string|null,cycleAtZero?:number):void;
+  truckPose?(portId:string):{x:number;z:number;yaw:number}|null;
   actorPose(id:string,v?:Variant):FilmActorPose|null;
   runTimeline(v?:Variant):CoordinatorTimeline|null;
   region():{x:number;y:number;w:number;h:number}|null;
@@ -221,7 +235,6 @@ const clampBeat=(n:number)=>Math.max(0,Math.min(FILM_BEAT_COUNT-1,Math.trunc(n))
 const clamp01=(x:number)=>x<0?0:x>1?1:x;
 const smoothstep=(a:number,b:number,x:number)=>{const t=clamp01((x-a)/(b-a));return t*t*(3-2*t);};
 const easeInOutSine=(x:number)=>0.5-0.5*Math.cos(Math.PI*clamp01(x));
-const easeInOutCubic=(x:number)=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
 function cubicBezier(x1:number,y1:number,x2:number,y2:number):(x:number)=>number{
  const cx=3*x1,bx=3*(x2-x1)-cx,ax=1-cx-bx;
  const cy=3*y1,by=3*(y2-y1)-cy,ay=1-cy-by;
@@ -403,6 +416,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag:K,cls?:string,text?:strin
 export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  const perspCam=new THREE.PerspectiveCamera(HERO_FOV_DEG,16/9,0.2,600);
  const runMode=ctx.isRunMode();
+ const beat0Ms=runMode?BEAT0_RUN_MS:BEAT0_DEMO_MS;
  const runTl=runMode?ctx.twin.runTimeline('A'):null;
  const runHero=runMode?pickRunHeroActor(runTl):null;
  const heroActorId=runMode?(runHero?.actorId??null):null;
@@ -421,7 +435,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  const captureFrom=boot.captureFrom;
  const captureTo=boot.captureTo;
  const captureHoldS=boot.captureHoldS;
- const captureBeatDurationMs=(b:number)=>b===0?BEAT0_DURATION_MS:b===1?BEAT1_DURATION_MS:b===2?BEAT2_CAPTURE_MS:Math.round(captureHoldS*1000);
+ const captureBeatDurationMs=(b:number)=>b===0?beat0Ms:b===1?BEAT1_DURATION_MS:b===2?BEAT2_CAPTURE_MS:Math.round(captureHoldS*1000);
  const captureBeatFrames=(b:number)=>Math.max(1,Math.round(captureBeatDurationMs(b)/captureFrameDtMs));
  let totalFrames=0;
  if(captureMode){for(let b=captureFrom;b<=captureTo;b++)totalFrames+=captureBeatFrames(b);}
@@ -869,11 +883,25 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   return [desiredX,desiredZ];
  }
 
+ function openingCamera(now:number){
+  const p=heroPose(),s=ctx.isReducedMotion()?BEAT0_DEMO_MS/1000:Math.max(0,Math.min(BEAT0_DEMO_MS,now-beatStartedAt))/1000;
+  const c=openingPosition(s),still=ctx.isReducedMotion()?0:1-smoothstep(8,10,s);
+  const camPos:XYZ=[c[0]+Math.sin(s*.9)*.05*still,c[1]+Math.sin(s*1.7+.6)*.03*still,c[2]];
+  const truck=ctx.twin.truckPose?.('IN_N_STANDARD')??{x:p.x,z:78.5,yaw:0};
+  // Turn by angle, not by sliding the look-at point, so the pan stays even while passing the gate.
+  const aim=(x:number,y:number,z:number)=>{const d:XYZ=[camPos[0]-x,camPos[1]-y,camPos[2]-z],l=Math.hypot(...d),[yaw,elev]=yawElev([d[0]/l,d[1]/l,d[2]/l]);return {yaw,elev,l};};
+  const from=aim(truck.x-2.6,1.75,truck.z),to=aim(p.x,1.04,p.z),w=easeInOutSine((s-1.9)/4.3);
+  const yaw=from.yaw+Math.atan2(Math.sin(to.yaw-from.yaw),Math.cos(to.yaw-from.yaw))*w,elev=from.elev+(to.elev-from.elev)*w,dist=from.l+(to.l-from.l)*w,dir=dirFromYawElev(yaw,elev);
+  const target:XYZ=[camPos[0]-dir[0]*dist,camPos[1]-dir[1]*dist,camPos[2]-dir[2]*dist];
+  return {p,target,camPos,dist,yaw,elev,visibleHeight:2*dist*Math.tan(HERO_FOV_DEG*Math.PI/360)};
+ }
+
  function computeHeroCamera(now:number){
+  if(!runMode)return openingCamera(now);
   const p=heroPose();
-  const u=ctx.isReducedMotion()?1:clamp01((now-beatStartedAt)/BEAT0_DURATION_MS);
+  const u=ctx.isReducedMotion()?1:clamp01((now-beatStartedAt)/beat0Ms);
   const e=easeInOutSine(u);
-  const beatTimeS=u*BEAT0_DURATION_MS/1000;
+  const beatTimeS=u*beat0Ms/1000;
   const isActor=runMode;
 
   const startAngle=isActor?56*Math.PI/180:60*Math.PI/180;
@@ -940,7 +968,8 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   const aspect=Math.max(0.5,r.w/Math.max(1,r.h));
   const endVisibleHeight=endFrame.span/aspect;
 
-  const e=easeInOutCubic(u);
+  // Smootherstep: rests at both ends like a cubic, but its peak speed is 1.9 instead of 3.
+  const e=u*u*u*(u*(6*u-15)+10);
   const eElev=easeInOutSine(u);
   const fBlend=smoothstep(0.28,1.0,u);
   const effectWeight=1-easeInOutSine(u);
@@ -1147,7 +1176,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
   if(titleVisible&&titleStartedAt>0&&now-titleStartedAt>=TITLE_DURATION_MS){
    setTitleVisible(false);
   }
-  if(autoplay&&heroFrames>=2&&now-beatStartedAt>=BEAT0_DURATION_MS){
+  if(autoplay&&heroFrames>=2&&now-beatStartedAt>=beat0Ms){
    goBeat(1,{fromAutoplay:true});
    return;
   }
@@ -1470,6 +1499,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
  // Start film playback at 1x on the deterministic start time and enter the requested beat.
  if(captureMode)ctx.twin.setFilmCaptureMode?.(true);
  ctx.twin.setFilmMode(true);
+ if(!runMode)ctx.twin.setFilmTruck?.('IN_N_STANDARD',FILM_TRUCK_CYCLE_S-FILM_START_TIME_S);
  ctx.twin.setFilmFullBleed(true);
  ctx.setSpeed(1);
  ctx.seek(effectiveStartTime_s);
@@ -1534,7 +1564,7 @@ export function createFilmController(ctx:FilmContext,boot:FilmBoot):FilmHandle{
    outroEl.remove();
    delete ctx.app.dataset.filmTitle;
    disablePerspective();
-   ctx.twin.setFilmMode(false);
+   ctx.twin.setFilmMode(false);ctx.twin.setFilmTruck?.(null);
    ctx.twin.setFilmFullBleed(false);
    ctx.twin.setFilmRing(null,0);
   },

@@ -13,6 +13,8 @@ export const SHIFT_LABEL='Насыщенная смена · демонстра�
 export function normalizeShiftTime(t:number){if(typeof t!=='number'||!Number.isFinite(t))throw new RangeError('SHIFT_INVALID_TIME');return Math.max(0,Math.min(SHIFT_DURATION_S,t));}
 export type ShiftActor={id:string;role:WorkerRole;extra:boolean;zone:string;cart:boolean;vehicle:number|null;paths:Record<Variant,ShiftPath>;jobs:Record<Variant,ShiftJob[]>;period:number;offset:number};
 type ShiftJob={release:number;start:number;outEnd:number;serviceEnd:number;backEnd:number;end:number;due:number;index:number};
+/** Demo choreography only: where a person stands at the ends of a trip and which side they keep. */
+type Stance={side:number;spot:[number,number];rack:number};
 export type ShiftWorkerFrame=ShiftPose&{id:string;role:WorkerRole;extra:boolean;cart:boolean;vehicle:number|null;zone:string};
 export type ShiftCargoFrame=ShiftPose&{visible:boolean;kind:'tote'|'parcel'|'pallet'|'oversize';id:string};
 type Port={port_id:string;world_pos:XYZ;direction:string;service_node_world_pos:XYZ;outward_normal:XYZ;finite_buffer_capacity:{allocations:{zone_id:string}[]}};
@@ -21,6 +23,7 @@ type BeltEdge={edge_id:string;from_node_id:string;to_node_id:string;length_m:num
 type Conveyor={edges:BeltEdge[];nodes:{node_id:string;world_pos:XYZ}[];packing_stations:{pack_id:string;work_node_id:string;worker_service:XYZ;table_origin:XYZ}[];source_assumptions:{speed_m_s:number}};
 type BeltJob={id:string;release:number;path:ShiftPath;packAt:number;duration:number};
 const freshPose=():ShiftPose=>({x:0,y:0,z:0,yaw:0,moving:false,working:false,waiting:false,loaded:false,phase:'idle',step:0});
+const KEEP_RIGHT_M=.38,SPOT_BLEND_M=4,CART_HANDLE_M=.48;
 const smooth01=(u:number)=>{u=Math.max(0,Math.min(1,u));return u*u*(3-2*u);};
 const TURN_S={worker:1.1,vehicle:3},RAMP_S={worker:.5,vehicle:1.4};
 const distance=(a:XYZ,b:XYZ)=>Math.hypot(a[0]-b[0],a[2]-b[2]);
@@ -67,7 +70,9 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
   }else{
    const eligible=ports.filter(p=>p.direction===(d.role==='receiver'?'inbound':'outbound')),port=eligible[index%eligible.length],stage=port.finite_buffer_capacity.allocations[0].zone_id;
    const r=zones.get(stage)!.floor_bounds_xz_m,p=centre(stage),lane=Math.floor(index/eligible.length);p[0]=r.min[0]+(r.max[0]-r.min[0])*(.25+lane*.22);p[2]=r.min[1]+(r.max[1]-r.min[1])*.7;
-   const end:XYZ=[port.service_node_world_pos[0]+port.outward_normal[2]*(lane-1)*1.3,0,port.service_node_world_pos[2]-port.outward_normal[0]*(lane-1)*1.3];
+   // Beside the forklift lane, never on the point where the truck is served.
+   const gateSide=[-2.3,2.3,-3.5][lane%3];
+   const end:XYZ=[port.service_node_world_pos[0]+port.outward_normal[2]*gateSide,0,port.service_node_world_pos[2]-port.outward_normal[0]*gateSide];
    paths={A:aisles.A.route(p,end),B:aisles.B.route(p,end)};zone=stage;
   }
   const speedB=vehicle!==null?1.65:d.role==='picker'?1.08:1.0,serviceB=d.role==='packer'?9:vehicle!==null?12:8;
@@ -80,6 +85,27 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
     a.jobs[v].push({release,start,outEnd,serviceEnd,backEnd,end,due:release+referenceDuration+20,index:j});available=end;
    }
   }actors.push(a);
+ }
+ // People keep to the right of the shared aisle and never stand on one another at a handoff point.
+ const stances=new Map<string,Record<Variant,Stance>>(),body={A:createShiftAisles(bundle,null,.34),B:createShiftAisles(bundle,plan,.34)};
+ for(const v of ['A','B'] as Variant[]){
+  const taken:[number,number][]=actors.filter(a=>a.role==='packer').map(a=>[a.paths[v].points[0][0],a.paths[v].points[0][2]]),probe=freshPose();
+  for(const a of actors){
+   if(a.vehicle!==null||a.role==='packer')continue;
+   const path=a.paths[v],from=path.points[0];let side=0,spot:[number,number]=[0,0];
+   for(const k of [KEEP_RIGHT_M,.24,.12]){let ok=true;for(let d=1;d<path.length-1&&ok;d+=.5){sampleShiftPath(path,d,probe,true);for(const s of [-k,k])if(!body[v].clear(probe.x-Math.cos(probe.yaw)*s,probe.z+Math.sin(probe.yaw)*s))ok=false;}if(ok){side=k;break;}}
+   find:for(let ring=0;ring<=9;ring++)for(let k=0;k<(ring?16:1);k++){
+    const dx=Math.sin(k*Math.PI/8)*ring*.5,dz=Math.cos(k*Math.PI/8)*ring*.5,x=from[0]+dx,z=from[2]+dz;
+    if(taken.some(q=>Math.hypot(q[0]-x,q[1]-z)<1.25))continue;let ok=true;
+    for(let d=0;d<=Math.min(SPOT_BLEND_M,path.length)&&ok;d+=.4){sampleShiftPath(path,d,probe,true);const w=1-smooth01(d/Math.min(SPOT_BLEND_M,path.length));ok=body[v].clear(probe.x+dx*w,probe.z+dz*w);}
+    if(ok){spot=[dx,dz];break find;}
+   }
+   taken.push([from[0]+spot[0],from[2]+spot[1]]);
+   // Signed distance from the cart to the rack face, on the walker's right when positive.
+   let rack=0;const m=a.role==='picker'?(v==='B'&&plan?plan.modules:bundle.layout.modules).find(m=>m.module_id===pickModules[actors.filter(b=>b.role==='picker').indexOf(a)%pickModules.length].module_id):undefined;
+   if(m){sampleShiftPath(path,path.length,probe,true);const b=m.outer_bounds_world,qx=Math.max(b.min[0],Math.min(b.max[0],probe.x)),qz=Math.max(b.min[2],Math.min(b.max[2],probe.z)),across=-(qx-probe.x)*Math.cos(probe.yaw)+(qz-probe.z)*Math.sin(probe.yaw);rack=(across<0?-1:1)*Math.max(.5,Math.min(1.3,Math.abs(across)-.42));}
+   const both=stances.get(a.id)??{} as Record<Variant,Stance>;both[v]={side,spot,rack};stances.set(a.id,both);
+  }
  }
  const beltPlans=conveyor.packing_stations.map(station=>{const out=beltRoute(conveyor,'v3:conv:intake',station.work_node_id??`v3:conv:${station.pack_id}:WORK`),back=beltRoute(conveyor,station.work_node_id??`v3:conv:${station.pack_id}:WORK`,'v3:conv:output');return {path:shiftPath([...out.points,...back.points.slice(1)],'source_conveyor_edges'),packAt:out.length};});
  const beltSpeed=conveyor.source_assumptions.speed_m_s,beltJobs:BeltJob[]=[];
@@ -106,7 +132,7 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
     if(pausesPicker||pausesVehicle||pausesPacker||pausesReceiver){actorTime-=Math.max(0,Math.min(t,problem.end)-problem.start);if(t>=problem.start&&t<problem.end)incidentPhase=pausesVehicle?'blocked':pausesPacker?'needs-help':pausesReceiver?'late-truck':'wait-replenishment';}
    }
    let job=jobs[0];for(const j of jobs){if(j.start<=actorTime)job=j;if(j.release>=0&&j.release<=t){incoming++;if(j.start>actorTime)queued++;}if(j.end>=0&&j.end<=actorTime)done++;if(j.release>=0&&j.due<=t&&j.end>actorTime)late++;}
-   p.waiting=false;p.working=false;p.moving=false;p.loaded=false;p.phase='ready';p.step=t*1.1+i*.79;
+   p.waiting=false;p.working=false;p.moving=false;p.loaded=false;p.phase='ready';p.fill=undefined;p.parked=undefined;p.step=t*1.1+i*.79;
    const vehicle=a.vehicle!==null,kind=vehicle?'vehicle':'worker',ramp=RAMP_S[kind],turnS=TURN_S[kind],length=a.paths[v].length;
    // turn: 0 = facing along the path, 1 = facing back. The about-turn is walked at the end of each stop.
    let d=0,turn=0,travelled=0,accel=0,lift=0,speed=0;
@@ -126,7 +152,27 @@ export function createTwinShiftGenerator(bundle:WarehouseBundle,policy:RoutePoli
     for(const j of jobs){if(j.end>=0&&j.end<=actorTime)p.done++;if(j.release>=0&&j.release<=t&&j.start>actorTime)p.queued++;}
    }
    p.yaw+=Math.PI*turn;
-   if(a.role==='packer'){p.yaw=Math.PI;p.moving=false;p.waiting=v==='A'&&shiftProblemActive('packing',v,t)&&(a.id==='K03'||a.id==='K05');p.working=!p.waiting;p.phase=p.waiting?'needs-help':'packing';}
+   const stance=stances.get(a.id)?.[v];
+   if(stance){
+    // Work first, wait afterwards: a slow copy still shows what the time is spent on.
+    const atSlot=p.phase==='waiting'||p.phase==='handling',atHand=p.phase==='handoff-queue'||p.phase==='handoff',begin=atSlot?job.outEnd:job.backEnd,stop=(atSlot?job.serviceEnd:job.end)-turnS;
+    const busy=(stop-begin)*(v==='A'?atSlot?.72:.55:1),u=Math.max(0,Math.min(1,(actorTime-begin)/busy));
+    if(atSlot||atHand){p.working=u<1;p.waiting=v==='A'&&u>=1&&actorTime<stop;p.phase=atSlot?p.waiting?'waiting':'handling':p.waiting?'handoff-queue':'handoff';}
+    // Receivers bring boxes in from the gate; shippers carry them out to it.
+    const outwards=a.role==='shipper',half=u>=.5;
+    p.fill=p.phase==='to-slot'?outwards?1:0:atSlot?outwards?1-u:u:p.phase==='to-handoff'?outwards?0:1:atHand?outwards?0:1-u:0;
+    p.loaded=a.cart?p.fill>.02:p.phase==='to-slot'?outwards:p.phase==='to-handoff'?!outwards:atSlot?outwards!==half:atHand&&!outwards&&!half;
+    const near=Math.min(SPOT_BLEND_M,length)||1,w=1-smooth01(d/near),side=stance.side*smooth01(Math.min(d,length-d)/2.5);
+    p.x+=stance.spot[0]*w-Math.cos(p.yaw)*side;p.z+=stance.spot[1]*w+Math.sin(p.yaw)*side;
+    if(a.cart&&atSlot&&u<1){
+     // The cart stays put; the picker steps to the rack, takes a box, puts it on the cart.
+     const rounds=Math.max(1,Math.round(busy/7)),c=(u*rounds)%1,go=smooth01(c/.2)*(1-smooth01((c-.62)/.2)),fx=Math.sin(p.yaw),fz=Math.cos(p.yaw),cartYaw=p.yaw,cx=p.x,cz=p.z;
+     p.parked={x:cx,z:cz,yaw:cartYaw};p.fill=Math.min(1,(Math.floor(u*rounds)+(c>.82?1:0))/rounds);p.loaded=p.fill>.02;
+     const along=-CART_HANDLE_M+.22*go,across=stance.rack*go;p.yaw=cartYaw-Math.sign(stance.rack)*Math.PI/2*go;p.moving=c<.2||c>.62&&c<.82;p.working=!p.moving;p.step=go*Math.abs(stance.rack)/WALK_CYCLE_M;
+     p.x=cx+fx*along-fz*across+Math.sin(p.yaw)*CART_HANDLE_M;p.z=cz+fz*along+fx*across+Math.cos(p.yaw)*CART_HANDLE_M;
+    }
+   }
+   if(a.role==='packer'){p.yaw=Math.PI+.42*Math.sin(t*.55+i*1.7);p.moving=false;p.waiting=v==='A'&&shiftProblemActive('packing',v,t)&&(a.id==='K03'||a.id==='K05');p.working=!p.waiting;p.phase=p.waiting?'needs-help':'packing';}
    if(incidentPhase){p.waiting=true;p.moving=false;p.working=false;p.phase=incidentPhase;}
    if(a.vehicle!==null){if(a.vehicle%2===0)p.loaded=actorTime>=job.start&&actorTime<job.serviceEnd;
     // On camera the pallet changes hands while the forks are up, not when they are already down.

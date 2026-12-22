@@ -31,18 +31,18 @@
       </details>
     </aside>
     <section class="fc-main" aria-label="Результат">
-      <p id="fc-empty" class="fc-empty">Здесь появится сравнение: таблица показателей с WAPE и график по интервалам.</p>
+      <p id="fc-empty" class="fc-empty">Здесь появится сравнение: таблица показателей с WAPE и график по интервалам. Нужны прогон расчёта и выгрузка смены из WMS.</p>
       <div id="fc-result" hidden>
         <div class="fc-head"><p id="fc-window" class="fc-window"></p><a id="fc-3d" class="fc-link" href="twin-v3.html">Открыть прогон в 3D</a></div>
         <table class="fc-table" aria-label="Показатели">
-          <thead><tr><th>Показатель</th><th class="n">Прогноз</th><th class="n">Факт</th><th class="n">WAPE</th></tr></thead>
+          <thead><tr><th>Показатель</th><th class="n">Прогноз</th><th class="n" data-fact-name>Факт</th><th class="n">WAPE</th></tr></thead>
           <tbody id="fc-summary"></tbody>
         </table>
         <figure class="fc-chart">
-          <figcaption><strong id="fc-chart-title"></strong><span class="fc-legend"><i class="k-forecast"></i>Прогноз <i class="k-fact"></i>Факт</span></figcaption>
+          <figcaption><strong id="fc-chart-title"></strong><span class="fc-legend"><i class="k-forecast"></i>Прогноз <i class="k-fact"></i><span data-fact-name>Факт</span></span></figcaption>
           <div class="fc-plot"><svg id="fc-svg" role="img"></svg><div id="fc-tip" class="fc-tip" hidden></div></div>
         </figure>
-        <details class="fc-detail"><summary>Таблица по интервалам</summary><table class="fc-table"><thead><tr><th>Интервал</th><th class="n">Прогноз</th><th class="n">Факт</th><th class="n">Разница</th></tr></thead><tbody id="fc-intervals"></tbody></table></details>
+        <details class="fc-detail"><summary>Таблица по интервалам</summary><table class="fc-table"><thead><tr><th>Интервал</th><th class="n">Прогноз</th><th class="n" data-fact-name>Факт</th><th class="n">Разница</th></tr></thead><tbody id="fc-intervals"></tbody></table></details>
       </div>
     </section>
   </main>

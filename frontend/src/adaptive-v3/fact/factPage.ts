@@ -7,6 +7,7 @@ import {loadCoordinatorRun} from '../twin/coordinatorRun';
 import {readXlsx,writeXlsx,type Sheet} from '../builder/xlsx';
 import {compare,factTemplate,recordFromRun,recordFromSheets,FactImportError,type Comparison,type Metric,type ShiftRecord} from './factCompare';
 import {setDataSource} from '../shell/sourceBadge';
+import {SAMPLE_RUN_A,SAMPLE_RUN_B} from '../auth/samples';
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const esc=(s:unknown)=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]!));
@@ -14,7 +15,7 @@ const dateInput=$<HTMLInputElement>('fc-date'),endInput=$<HTMLInputElement>('fc-
 const runInput=$<HTMLInputElement>('fc-run'),fileInput=$<HTMLInputElement>('fc-file'),startInput=$<HTMLInputElement>('fc-start'),bucketSel=$<HTMLSelectElement>('fc-bucket'),statusEl=$('fc-status');
 function setStatus(text:string,kind:'ok'|'error'|'busy'='ok'){statusEl.textContent=text;statusEl.dataset.kind=kind;}
 
-let forecast:{id:string;rec:ShiftRecord}|null=null,factSheets:{file:File;sheets:Sheet[]}|null=null,result:{id:string;file:File;c:Comparison;clock:number}|null=null,selected='shipped',token=0;
+let forecast:{id:string;rec:ShiftRecord}|null=null,factSheets:{file:File;sheets:Sheet[]}|null=null,result:{id:string;file:{name:string};c:Comparison;clock:number}|null=null,selected='shipped',token=0;
 runInput.value=new URL(location.href).searchParams.get('run')??'';
 
 $('fc-template').addEventListener('click',()=>{
@@ -49,7 +50,7 @@ async function run(){
   const c=compare(forecast.rec,fact,+bucketSel.value);
   if(c.span_s<=0)throw Error('У прогона и факта нет общего времени: проверьте начало смены.');
   result={id,file,c,clock:fact.clock??0};
-  setDataSource('run',`прогон ${id.slice(0,8)} · факт ${file.name}`);
+  nameFact('Факт');setDataSource('run',`прогон ${id.slice(0,8)} · факт ${file.name}`);
   setStatus(`Сравнено ${fmtSpan(c.span_s)}: заказов в факте ${fact.orders.length}, в прогоне ${forecast.rec.orders.length}. ${endInput.value?'Конец смены задан.':'окно по последнему событию файла.'}`);
   render();
  }catch(e){
@@ -58,6 +59,24 @@ async function run(){
   setStatus(p?[`Ошибок в файле: ${p.length}`,...p.slice(0,12),...(p.length>12?[`… и ещё ${p.length-12}`]:[])].join('\n'):(e as Error).message,'error');
  }
 }
+
+const nameFact=(name:string)=>document.querySelectorAll('[data-fact-name]').forEach(e=>{e.textContent=name;});
+/** Without a WMS export the page shows run A against run B in the place of the fact, and says so on the screen. */
+async function example(){
+ const mine=++token;
+ try{
+  setStatus('Загружаем пример…','busy');
+  const [a,b]=await Promise.all([loadCoordinatorRun(SAMPLE_RUN_A),loadCoordinatorRun(SAMPLE_RUN_B)]);
+  if(mine!==token)return;
+  runInput.value=SAMPLE_RUN_A;bucketSel.value='900';
+  forecast={id:SAMPLE_RUN_A,rec:recordFromRun(a)};
+  result={id:SAMPLE_RUN_A,file:{name:'вместо факта — прогон B'},c:compare(forecast.rec,recordFromRun(b),900),clock:0};
+  nameFact('Прогон B');setDataSource('run','пример · два прогона');
+  setStatus('Пример: вместо выгрузки WMS взят второй прогон расчёта. Чтобы сверить со своей сменой, выберите файл и нажмите «Сравнить».');
+  render();
+ }catch{if(mine===token)setStatus('Укажите прогон и файл факта.');}
+}
+if(!runInput.value)void example();
 
 /* ---------- formatting ---------- */
 const fmtSpan=(s:number)=>{const t=Math.round(s),h=Math.floor(t/3600),m=Math.floor(t%3600/60),c=t%60;return [h&&`${h} ч`,m&&`${m} мин`,c&&`${c} с`].filter(Boolean).join(' ')||'0 с';};

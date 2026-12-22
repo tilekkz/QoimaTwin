@@ -170,9 +170,6 @@ export function* buildDispatcherTimeline(bundle:WarehouseBundle,shift:TwinShiftG
  return {variant,alerts,recommendations};
 }
 export type DispatcherTimeline={variant:Variant;alerts:DispatchAlert[];recommendations:DispatchRecommendation[]};
-export function createDispatcherTimeline(bundle:WarehouseBundle,shift:TwinShiftGenerator,variant:Variant):DispatcherTimeline{
- const steps=buildDispatcherTimeline(bundle,shift,variant);for(;;){const n=steps.next();if(n.done)return n.value;}
-}
 
 /** Scores the warnings against copy A's authored red zones. Prediction code never reads these. */
 export function evaluateForecasts(alerts:readonly DispatchAlert[]):DispatchEvaluation{

@@ -1,3 +1,4 @@
+import {signFor} from './twinDecor';
 import * as THREE from 'three';
 import {createWarehouseCargo} from '../warehouseCargo';
 import type {WarehouseBundle,XYZ} from '../warehouseTypes';
@@ -84,7 +85,7 @@ export function createTwinLayoutVariant(scene:THREE.Scene,bundle:WarehouseBundle
    const fill=new THREE.Mesh(own(new THREE.PlaneGeometry(w,d)),own(new THREE.MeshBasicMaterial({color:'#c8ded1',transparent:true,opacity:.12,depthWrite:false})));fill.rotation.x=-Math.PI/2;fill.position.set(cx,.025,cz);paint.add(fill);
    const edge=new THREE.LineLoop(own(new THREE.BufferGeometry().setFromPoints([[min[0],.035,min[1]],[max[0],.035,min[1]],[max[0],.035,max[1]],[min[0],.035,max[1]]].map(p=>new THREE.Vector3(...p)))),own(new THREE.LineBasicMaterial({color:'#78b294',transparent:true,opacity:.7})));paint.add(edge);
    if(typeof document!=='undefined'){
-    const canvas=document.createElement('canvas');canvas.width=768;canvas.height=96;const g=canvas.getContext('2d')!;g.fillStyle='#33594c';g.font='600 48px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(z.zone_id,384,48);
+    const canvas=document.createElement('canvas');canvas.width=768;canvas.height=96;const g=canvas.getContext('2d')!;g.fillStyle='#33594c';g.font='600 48px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(signFor(z.zone_id)??'',384,48,740);
     const texture=own(new THREE.CanvasTexture(canvas));texture.colorSpace=THREE.SRGBColorSpace;
     const label=new THREE.Mesh(own(new THREE.PlaneGeometry(5,.625)),own(new THREE.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false})));label.rotation.x=-Math.PI/2;label.position.set(cx,.045,min[1]+.5);paint.add(label);
    }

@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import vue from '@vitejs/plugin-vue';
@@ -5,21 +6,14 @@ import vue from '@vitejs/plugin-vue';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'QOIMA_');
   return {
-    plugins: [vue()],
+    // Model reference sheets (49 MB) are for the asset stand, which is a dev page and not part of the build.
+    plugins: [vue(), { name: 'drop-references', apply: 'build', closeBundle: () => rmSync(fileURLToPath(new URL('./dist/references', import.meta.url)), { recursive: true, force: true }) }],
     build: {
       rollupOptions: {
         input: {
-          nativePairV3: fileURLToPath(new URL('./native-pair-v3.html', import.meta.url)),
           main: fileURLToPath(new URL('./index.html', import.meta.url)),
-          standV3: fileURLToPath(new URL('./stand-v3.html', import.meta.url)),
-          staffV3: fileURLToPath(new URL('./staff-v3.html', import.meta.url)),
-          skillsV3: fileURLToPath(new URL('./skills-v3.html', import.meta.url)),
-          warehouseV3: fileURLToPath(new URL('./warehouse-v3.html', import.meta.url)),
           twinV3: fileURLToPath(new URL('./twin-v3.html', import.meta.url)),
           homeV3: fileURLToPath(new URL('./home-v3.html', import.meta.url)),
-          motionV3: fileURLToPath(new URL('./motion-v3.html', import.meta.url)),
-          originalCartV3: fileURLToPath(new URL('./original-cart-v3.html', import.meta.url)),
-          longMotionV3: fileURLToPath(new URL('./long-motion-v3.html', import.meta.url)),
           heavyInboundV3: fileURLToPath(new URL('./heavy-inbound-v3.html', import.meta.url)),
           scenarioV3: fileURLToPath(new URL('./scenario-v3.html', import.meta.url)),
           builderV3: fileURLToPath(new URL('./builder-v3.html', import.meta.url)),

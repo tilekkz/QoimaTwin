@@ -6,6 +6,7 @@ import {ROBOT_ASSUMPTIONS, type RobotKind, type RobotPose} from './twinRobots';
 
 const ink=0x142539, shell=0xe6f0ff, blue=0x3168ff, trim=0x89adff, cargo=0xd5a16e;
 const status={working:0x3b8eff,'with-picker':0x3b8eff,yield:0xffba48,charging:0x83f3d1,'to-charge':0x83f3d1,waiting:0x768eab};
+const STOP_RED=0xe5352b;
 const TRACKED_KINDS=['amr','agv','arm','drone'] as const;
 type Kind=RobotKind|'dock';
 
@@ -101,7 +102,7 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
   const root=new THREE.Group();root.name='warehouse-C-robots';root.layers.set(1);scene.add(root);
   const body=new THREE.MeshLambertMaterial({vertexColors:true});
   const signal=new THREE.MeshBasicMaterial(), glow=new THREE.MeshBasicMaterial({color:0x274cb6,transparent:true,opacity:.36,depthWrite:false});
-  const markerMaterial=new THREE.MeshBasicMaterial({color:0x274cb6});
+  const markerMaterial=new THREE.MeshBasicMaterial({color:0x274cb6}),ringMaterial=new THREE.MeshBasicMaterial({transparent:true,opacity:.5,depthWrite:false});
   const count=(kind:RobotKind)=>robots.filter(r=>r.kind===kind).length;
   const groundCount=count('amr')+count('agv');
   const capacity:Record<Kind,number>={amr:count('amr'),agv:count('agv'),arm:count('arm'),drone:count('drone'),dock:dockCount};
@@ -153,7 +154,7 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
   const markerCore=batch(new THREE.CircleGeometry(1,8),signal,robots.length);
   const parcel=batch(painted([box(1,1,1,0,0,0,cargo),box(.20,.015,1.008,0,.504,0,0xffe1a7)]),body,robots.length);
   const segment=batch(painted([box(.85,1,.85,0,0,0,blue),box(.36,.79,.91,0,0,0,shell)]),body,6);
-  const ring=batch(new THREE.RingGeometry(.989,1,40).rotateX(-Math.PI/2),glow,groundCount);
+  const ring=batch(new THREE.RingGeometry(.975,1,48).rotateX(-Math.PI/2),ringMaterial,robots.length*4);
   const route=batch(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),glow,groundCount*24);
   const beam=batch(new THREE.CylinderGeometry(.035,.65,1,9,1,true),scanMat,1);
   const view=new THREE.Matrix4(),clip=new THREE.Vector3(),model=new THREE.Matrix4(),local=new THREE.Matrix4(),motion=new THREE.Matrix4();
@@ -283,7 +284,8 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
       billboard.makeRotationFromQuaternion(camera.quaternion);
     },
     hide(){root.visible=false;},
-    apply(robots:readonly RobotPose[],docks:readonly XYZ[]){
+    /** `stop` 0..1: how far the emergency stop has taken hold; machines turn red as it spreads. */
+    apply(robots:readonly RobotPose[],docks:readonly XYZ[],stop=0){
       root.visible=true;
       for(const mesh of batches)mesh.count=0;
       for(const kind of TRACKED_KINDS)for(const part of rigs[kind].parts)part.mesh.userData.semanticIds.length=0;
@@ -299,14 +301,14 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
         const arm=r.kind==='arm'&&loaded?armJoints(r,rigs.arm.joints):null;
         draw(r.kind,base,r.id,robotValue(r,distance,arm?.angles??null));
         const [bx,by,bz]=loaded?BEACON[r.kind]:[0,{amr:.42,agv:1.1,arm:.76,drone:.31}[r.kind],r.kind==='agv'?-.49:0];
-        beacon.setColorAt(beacon.count,c.set(status[r.phase]));
+        const tone=stop>0?STOP_RED:status[r.phase];beacon.setColorAt(beacon.count,c.set(tone));
         put(beacon,base,bx,by,bz,.13,.085,.13);
         if(badgeRadius>.25&&(r.phase!=='waiting'||badgeRadius>.46)){
           const height=r.kind==='arm'?1.8:by+.45;
           billboard.setPosition(r.position[0],r.position[1]+height,r.position[2]);
           const radius=badgeRadius*(r.phase==='waiting'?.62:1);
           put(marker,billboard,0,0,0,radius,radius,1);
-          markerCore.setColorAt(markerCore.count,c.set(status[r.phase]));
+          markerCore.setColorAt(markerCore.count,c.set(tone));
           put(markerCore,billboard,0,0,.02,radius*.46,radius*.46,1);
         }
         if(r.kind==='arm'&&!arm)placeholderArm(r);
@@ -323,8 +325,16 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
           if(loaded)put(parcel,base,PALLET_SEAT[0],PALLET_SEAT[1]+CARRY_LIFT_M+.275,PALLET_SEAT[2],.84,.55,.61);
           else put(parcel,base,0,.58,.85,.84,.55,.61);
         }
+        if(stop>0){
+          if(r.kind==='drone')continue;
+          const radius=(r.kind==='agv'?1.9:1.25)*(.4+.6*stop);
+          for(const k of [1,.978,.956,.934]){ring.setColorAt(ring.count,c.set(STOP_RED));put(ring,base,0,.047,0,radius*k,1,radius*k);}
+          continue;
+        }
         if((r.kind==='amr'||r.kind==='agv')&&(r.moving||r.phase==='yield')){
           const radius=ROBOT_ASSUMPTIONS[r.kind].slow_radius_m;
+          if(r.phase==='yield'){ring.setColorAt(ring.count,c.set(status.yield));put(ring,base,0,.047,0,radius*.96,1,radius*.96);}
+          ring.setColorAt(ring.count,c.set(r.phase==='yield'?status.yield:0x274cb6));
           put(ring,base,0,.047,0,radius,1,radius);
         }
         for(let i=1;i<r.reserved.length;i++){
@@ -334,6 +344,7 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
           put(route,matrix,0,0,0,.09,1,length);
         }
       }
+      if(ring.instanceColor)ring.instanceColor.needsUpdate=true;
       if(beacon.instanceColor)beacon.instanceColor.needsUpdate=true;
       if(markerCore.instanceColor)markerCore.instanceColor.needsUpdate=true;
       for(const mesh of batches)if(mesh.count)mesh.instanceMatrix.needsUpdate=true;
@@ -342,7 +353,7 @@ export function createTwinRobotsScene(scene:THREE.Scene,robots:readonly RobotPos
       disposed=true;abort.abort();
       root.removeFromParent();
       for(const mesh of batches){mesh.geometry.dispose();mesh.dispose();}
-      for(const material of [body,signal,glow,scanMat,markerMaterial])material.dispose();
+      for(const material of [body,signal,glow,scanMat,markerMaterial,ringMaterial])material.dispose();
     },
   };
 }

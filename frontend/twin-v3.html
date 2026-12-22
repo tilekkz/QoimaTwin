@@ -17,15 +17,13 @@
   </button>
   <nav id="tw-menu" class="glass tw-pop tw-menu" aria-label="Разделы" data-open="false" inert>
    <a href="home-v3.html"><b>Старт</b><span>Идея и выбор демонстрации</span></a>
-   <a href="warehouse-v3.html"><b>Склад</b><span>Исходный снимок и осмотр грузов</span></a>
    <a href="twin-v3.html" aria-current="page"><b>Сравнение</b><span>Склад как сейчас и после перестройки</span></a>
-   <a href="staff-v3.html"><b>Команда</b><span>24 работника и их роли</span></a>
-   <a href="skills-v3.html"><b>Навыки</b><span>Допуски к постам и технике</span></a>
-   <a href="stand-v3.html"><b>Модели</b><span>Стенд принятых 3D-моделей</span></a>
+   <a href="kpi-v3.html"><b>KPI и алерты</b><span>Показатели прогона и пороги</span></a>
+   <a href="advisory-v3.html"><b>Рекомендации</b><span>План перемещений с расчётом выгоды</span></a>
+   <a href="builder-v3.html"><b>Конструктор</b><span>Свой склад: зоны, стеллажи, люди, товар</span></a>
+   <a href="fact-v3.html"><b>Прогноз и факт</b><span>Прогон против выгрузки смены из WMS</span></a>
    <a href="scenario-v3.html"><b>Работа склада</b><span>Сценарии N0–N4, заявки и роли в 3D</span></a>
    <a href="heavy-inbound-v3.html"><b>Тяжёлая приёмка</b><span>Паллета: приёмка → погрузчик → ячейка</span></a>
-   <a href="motion-v3.html"><b>Перенос коробки</b><span>Походка и хват исходного персонажа</span></a>
-   <a href="long-motion-v3.html"><b>Длинномер в движении</b><span>Погрузчик с люлькой и грузом</span></a>
    <button id="tw-present-btn" class="tw-menu-action" type="button"><b>Режим защиты</b><span>Показ по шагам · клавиша P</span></button>
    <button class="tw-menu-action" type="button" data-open="source" aria-expanded="false"><b>Сценарии N0–N4</b><span>Условия сравнения, которые уже зафиксированы</span></button>
    <button id="tw-plan-open" class="tw-menu-action tw-plan-open" type="button" aria-controls="tw-mini-box"><b>План складов</b><span>Оба склада сверху · участок — подлететь</span></button>
@@ -39,6 +37,7 @@
   </nav>
  </div>
  <div class="tw-tr">
+  <button id="tw-stop-btn" class="tw-stop-btn" type="button" aria-pressed="false" title="Остановить всю технику"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 3h7.6L21 8.2v7.6L15.8 21H8.2L3 15.8V8.2z"/></svg><span>Стоп</span></button>
   <button id="tw-search-btn" class="glass tw-iconbtn" type="button" aria-label="Поиск по складу · клавиша /" title="Поиск · /" aria-expanded="false" aria-controls="tw-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6l4.2 4.2"/></svg></button>
   <button class="glass tw-chip" type="button" data-open="source" aria-expanded="false" data-qoima-source="demo"><span class="tw-chip-dot" aria-hidden="true"></span><span id="tw-source-chip">Демо-сценарий</span></button>
  </div>
@@ -59,6 +58,18 @@
   <button type="button" data-motion-focus="forklift">Погрузчик</button>
   <button type="button" data-motion-focus="worker">Работник</button>
  </nav>
+ <div class="tw-stop-veil" aria-hidden="true"></div>
+ <section id="tw-stop" class="glass tw-stop" role="alert" hidden>
+  <div><strong>Вся техника остановлена</strong><p id="tw-stop-what"></p><small>Концепт интерфейса · демонстрационные данные. Команды на склад не отправляются.</small></div>
+  <button id="tw-stop-release" type="button">Продолжить работу</button>
+ </section>
+ <section id="tw-ask" class="glass tw-sheet tw-sheet-right tw-ask" data-sheet="ask" aria-labelledby="sh-ask" data-open="false" inert>
+  <header><h2 id="sh-ask">Помощник склада</h2><button class="tw-x" type="button" data-close aria-label="Закрыть"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></header>
+  <p class="tw-ask-note">Концепт интерфейса · демонстрационные данные. Отвечает по правилам, языковая модель ещё не подключена.</p>
+  <div class="tw-ask-log" role="log" aria-live="polite" tabindex="0" aria-label="Диалог"></div>
+  <div class="tw-ask-chips"><button type="button" data-ask="Где сейчас проблема?">Где сейчас проблема?</button><button type="button" data-ask="Почему заказы опаздывают?">Почему опаздываем?</button><button type="button" data-ask="Что если закроются ворота 2?">Что если закроются ворота 2?</button><button type="button" data-ask="Чем заняты роботы?">Чем заняты роботы?</button></div>
+  <form class="tw-ask-form"><input type="text" maxlength="200" autocomplete="off" placeholder="Спросите о складе" aria-label="Вопрос помощнику"><button type="submit" aria-label="Спросить"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
+ </section>
  <section class="glass tw-sheet tw-sheet-right" data-sheet="now" aria-labelledby="sh-now" data-open="false" inert>
   <header><h2 id="sh-now">Состояние сейчас</h2><button class="tw-x" type="button" data-close aria-label="Закрыть"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></header>
   <div id="tw-now" class="tw-now"></div>
@@ -140,6 +151,7 @@
    <button class="tw-dbtn" type="button" data-copy="C" aria-pressed="false">C · Автоматизация</button>
   </div>
   <div class="tw-dock-tools" role="group" aria-label="Инструменты сравнения">
+  <button class="tw-dbtn" type="button" data-open="ask" aria-label="Помощник" aria-expanded="false" title="Помощник"><span class="tw-mi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H11l-4 4v-4H5z"/><path d="M9 10h.01M12 10h.01M15 10h.01"/></svg></span><span class="tw-dl">Помощник</span></button>
   <button id="tw-ct-btn" class="tw-dbtn" type="button" aria-label="Центр управления" aria-expanded="false" aria-controls="tw-ct" title="Центр управления"><span class="tw-mi" data-icon="tower"></span><span class="tw-dl">Центр</span></button>
   <button class="tw-dbtn" type="button" data-open="now" aria-label="Состояние" aria-expanded="false"><span class="tw-mi" data-icon="pulse"></span><span class="tw-dl">Состояние</span><i id="tw-alert" class="tw-alert" data-state="control" aria-hidden="true"></i></button>
   <button class="tw-dbtn" type="button" data-open="diff" aria-label="Изменения" aria-expanded="false"><span class="tw-mi" data-icon="moves"></span><span class="tw-dl">Изменения</span></button>
@@ -155,9 +167,9 @@
   <div id="tw-nogl" class="tw-nogl" hidden>
    <figure><video id="tw-nogl-video" src="/media/v3/twin-episode.mp4" poster="/media/v3/home-twin.jpg" width="1280" height="720" controls muted loop playsinline preload="none" aria-label="Запись сравнения: эпизод «Перегрузка ветки упаковки», склад как сейчас и после перестройки"></video><figcaption>Запись сравнения · эпизод «Перегрузка ветки упаковки», 4 минуты в ускорении 4×, без звука</figcaption></figure>
    <p>Включите аппаратное ускорение в настройках браузера или откройте страницу в свежем Chrome, Edge или Firefox.</p>
-   <nav aria-label="Страницы без 3D"><a href="home-v3.html">Старт</a><a href="staff-v3.html">Команда</a><a href="skills-v3.html">Навыки</a></nav>
+   <nav aria-label="Страницы без 3D"><a href="home-v3.html">Старт</a><a href="kpi-v3.html">KPI и алерты</a><a href="advisory-v3.html">Рекомендации</a></nav>
   </div></div></div>
 </main>
-<noscript><p>Включите JavaScript для просмотра сравнения. <a href="staff-v3.html">Реестр работников</a></p></noscript>
+<noscript><p>Включите JavaScript для просмотра сравнения. <a href="home-v3.html">На старт</a></p></noscript>
 <script type="module" src="/src/adaptive-v3/twin/twinPage.ts"></script>
 </body></html>
